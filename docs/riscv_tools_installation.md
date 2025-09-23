@@ -29,7 +29,7 @@ sudo apt install autoconf automake libtool curl python3 gawk build-essential \
 ### 3. Build the Toolchain for RV32IM
 
 ```bash
-./configure --prefix=$HOME/riscv --with-arch=rv32im --with-abi=ilp32
+./configure --prefix=$HOME/riscv --with-arch=rv32imac --with-abi=ilp32
 make
 ```
 
@@ -57,7 +57,7 @@ You should see version information for the RISC-V GCC compiler.
 
 - Compile assembly source:
   ```bash
-  riscv32-unknown-elf-gcc -march=rv32im -mabi=ilp32 -nostdlib -o program.elf program.s
+  riscv32-unknown-elf-gcc -march=rv32imac -mabi=ilp32 -nostdlib -o program.elf program.s
   ```
 - View disassembly:
   ```bash
