@@ -40,7 +40,7 @@ module core (
 // ==================================
 
 // ==================================
-// IF/ID pipeline Register
+// IF/ID pipeline Register 
 // ==================================
 
 reg [31:0] instr_ID;
@@ -48,25 +48,38 @@ assign flush = branch_taken_EX || jump_EX || jump_r_EX;
 
 reg [31:0] pc_ID;
 
-localparam [31:0] NOP = 32'h0000_0013;
+localparam [31:0] NOP = 32'h0000_0013; // ADDI x0, x0, 0
 
 reg [31:0] pc_fetch;
 
+// Detect compressed instruction
+wire is_compressed = (ram_out[1:0] != 2'b11);
+
+// Expanded instruction from C-decoder
+wire [31:0] expanded_instr;
+
+// Instantiate compressed decoder
+c_decoder cdec (
+    .c_instr(ram_out[15:0]),
+    .expanded_instr(expanded_instr)
+);
+
 always @(posedge clk or posedge rst) begin
-  if (rst)
-    pc_fetch <= 32'd0;
-  else if (!stall)
-    pc_fetch <= pc_curr;
+    if (rst)
+        pc_fetch <= 32'd0;
+    else if (!stall)
+        pc_fetch <= pc_curr;
 end
 
 always @(posedge clk or posedge rst) begin
-  if (rst || flush) begin
-    instr_ID <= NOP;
-    pc_ID <= 32'd0;
-  end else if (!stall) begin
-    instr_ID <= ram_out;
-    pc_ID <= pc_fetch;  // use delayed PC
-  end
+    if (rst || flush) begin
+        instr_ID <= NOP;
+        pc_ID    <= 32'd0;
+    end else if (!stall) begin
+        // If compressed, feed expanded 32-bit instruction to ID stage
+        instr_ID <= is_compressed ? expanded_instr : ram_out;
+        pc_ID    <= pc_fetch;  // delayed PC
+    end
 end
 
 // ==================================
@@ -419,4 +432,24 @@ if_stage pc_if_imem (
     always @(posedge clk) begin
         cycle <= cycle + 1;
     end
+
+    always @(posedge clk) begin
+  if (!rst) begin
+    $display("=== Cycle %0d ===", cycle);
+    $display("IF: PC=%h, instr=%h, is_compressed=%h", pc_curr, ram_out, is_compressed);
+    $display("ID: instr_ID=%h, pc_ID=%h, imm=%h", instr_ID, pc_ID, imm);
+    $display("EX: pc_ID_EX=%h, imm_EX=%h, branch=%b, jump=%b, jump_r=%b", pc_ID_EX, imm_EX, branch_EX, jump_EX, jump_r_EX);
+    $display("    branch_type=%b, branch_taken=%b", branch_type_EX, branch_taken_EX);
+    $display("    alu_A=%h, alu_B_pre=%h, alu_result=%h", alu_A, alu_B_pre, alu_result);
+    $display("MEM: alu_result_MEM=%h, mem_data=%h, rs2_val_MEM=%h", alu_result_MEM, mem_data, rs2_val_MEM);
+    $display("WB: rd_WB=%0d, write_data_core=%h, regwrite_WB=%b", rd_WB, write_data_core, regwrite_WB);
+    $display("Forwarding: A=%b, B=%b | Stall=%b | Flush=%b", forwardA, forwardB, stall, flush);
+    $display("");
+    if (jump_r)
+     $display("JALR redirect to %h (rs1=%h imm=%h)",
+         jalr_target_EX, alu_A, imm_EX);
+  end
+end
+
+
 endmodule
