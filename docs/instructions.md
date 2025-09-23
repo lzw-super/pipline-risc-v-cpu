@@ -97,7 +97,6 @@ The RV32C extension implements 16-bit compressed instructions for improved code 
 | C.LWSP     | Compressed Load Word from SP       | LW                            |
 | C.SWSP     | Compressed Store Word to SP        | SW                            |
 | C.NOP      | Compressed No Operation            | ADDI (x0, x0, 0)              |
-| C.EBREAK   | Compressed Break                   | EBREAK                        |
 
 > **Note:** Only instructions compliant with RV32C (no floating-point or system/CSR ops) are listed. Unimplemented compressed instructions will trap or be treated as illegal.
 
