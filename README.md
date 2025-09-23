@@ -1,12 +1,12 @@
-# RV32IM Pipelined CPU
+# RV32IMC Pipelined CPU
 
-This repository contains a custom implementation of a pipelined CPU based on the RISC-V RV32IM instruction set architecture. The design leverages pipelining to achieve higher instruction throughput and improved performance, making it suitable for educational purposes, CPU architecture exploration, and hardware prototyping.
+This repository contains a custom implementation of a pipelined CPU based on the RISC-V RV32IMC instruction set architecture. The design leverages pipelining to achieve higher instruction throughput and efficient hardware utilization.
 
 ## Features
 
-- **RV32IM Support**: Implements the full 32-bit base integer instruction set (RV32I), plus multiplication and division extensions (M).
+- **RV32IMC Support**: Implements the full 32-bit base integer instruction set (RV32I), plus multiplication and division extensions (M), and compressed instruction extension (C).
 - **5-Stage Pipeline**: Fetch, Decode, Execute, Memory, and Write-back stages for efficient instruction processing.
-- **Hazard Handling**: Includes basic mechanisms for data forwarding and pipeline stalling to resolve data and control hazards.s
+- **Hazard Handling**: Includes basic mechanisms for data forwarding and pipeline stalling to resolve data and control hazards.
 - **Memory Interface**: Supports interaction with instruction and data memory modules.
 - **Testbench**: Reference testbench for simulation and validation.
 
@@ -28,7 +28,6 @@ This repository contains a custom implementation of a pipelined CPU based on the
 
 ├── [LICENSE](https://github.com/vlsienthusiast00x/rv32im-pipelined-cpu/tree/main/LICENSE)               
 
-
 ## Getting Started
 
 ### Prerequisites
@@ -40,8 +39,8 @@ This repository contains a custom implementation of a pipelined CPU based on the
 
 1. Clone the repository:
     ```bash
-    git clone https://github.com/vlsienthusiast00x/rv32im-pipelined-cpu.git
-    cd rv32im-pipelined-cpu
+    git clone https://github.com/vlsienthusiast00x/rv32imc-pipelined-cpu.git
+    cd rv32imc-pipelined-cpu
     ```
 2. Compile the source code
     ```bash
@@ -50,11 +49,11 @@ This repository contains a custom implementation of a pipelined CPU based on the
     ```
 3. Run the simulation and inspect the waveform/logs for correct behavior.
    ```bash
-   vvp rv32im.vvp
+   vvp rv32imc.vvp
    ```
 4. Change the code in `instr.S` file for testing different operations
     
- `Click` **[`Here`](https://github.com/vlsienthusiast00x/rv32im-pipelined-cpu/tree/main/assembly-tests)** `for some sample test assembly codes`
+ `Click` **[`Here`](https://github.com/vlsienthusiast00x/rv32imc-pipelined-cpu/tree/main/assembly-tests)** `for some sample test assembly codes`
 ### File Overview
 
 - **rtl/**: Contains the main CPU pipeline design, ALU, register file, control logic, and memory interface.
