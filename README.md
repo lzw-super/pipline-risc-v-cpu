@@ -16,9 +16,7 @@ This repository contains a custom implementation of a pipelined CPU based on the
 
 ## Directory Structure
 
-├── [rtl](https://github.com/vlsienthusiast00x/rv32im-pipelined-cpu/tree/main/rtl)
-
-├── [testbench](https://github.com/vlsienthusiast00x/rv32im-pipelined-cpu/tree/main/testbench)        
+├── [rtl](https://github.com/vlsienthusiast00x/rv32im-pipelined-cpu/tree/main/rtl)       
 
 ├── [docs](https://github.com/vlsienthusiast00x/rv32im-pipelined-cpu/tree/main/docs)                    
 
@@ -57,7 +55,6 @@ This repository contains a custom implementation of a pipelined CPU based on the
 ### File Overview
 
 - **rtl/**: Contains the main CPU pipeline design, ALU, register file, control logic, and memory interface.
-- **testbench/**: Provides simulation scaffolding for testing instruction execution and pipeline behavior.
 - **docs/**: Includes architecture diagrams, pipeline stage explanations, and performance analysis.
 - **assembly-tests/**: Provides some sample ready-to-compile assembly codes, that completely proves each instruction of this CPU.
 
