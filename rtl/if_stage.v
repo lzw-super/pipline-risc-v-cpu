@@ -79,8 +79,11 @@ module if_stage (
 
     // Example init: two compressed in one word, then a normal
     initial begin
-        mem[0] = 32'h0221a011;
-        mem[1] = 32'h023100b3;
+      mem[0] = 32'h00000093;
+      mem[1] = 32'h00600113;
+      mem[2] = 32'h00108093;
+      mem[3] = 32'hfe209ee3;
+      mem[4] = 32'h00000013;
     end
 
     // Debug

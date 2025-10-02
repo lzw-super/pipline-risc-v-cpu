@@ -33,6 +33,9 @@ module core (
     wire stall; 
     wire flush;
     wire is_auipc, is_lui;
+    wire btb_hit;
+    wire [31:0] predicted_target;
+    wire predict_taken;
     
 
 // ==================================
@@ -344,6 +347,8 @@ hazard_detection_unit hdu (
     .stall(stall)
 );
 
+wire [31:0] predicted_pc = (predict_taken && btb_hit) ? predicted_target : pc_next;
+
 if_stage pc_if_imem (
     .clk(clk),
     .rst(rst),
@@ -360,7 +365,7 @@ if_stage pc_if_imem (
     .din(din),
     .we(1'b0),
     .dout(ram_out),
-    .next_addr(pc_next),
+    .next_addr(predicted_pc),
     .curr_addr(pc_curr)
 );
 
@@ -427,6 +432,31 @@ if_stage pc_if_imem (
         .dout(mem_data)
     );
 
+    // Branch Target Buffer
+    btb btb_inst (
+        .clk(clk),
+        .reset(rst),
+        .fetch_pc(pc_curr),
+        .btb_hit(btb_hit),
+        .predicted_target(predicted_target),
+        .update_enable(branch_EX),
+        .branch_pc(pc_ID_EX),
+        .actual_target(jump_target_EX),
+        .branch_taken(branch_taken_EX)
+    );
+    
+    // Branch Predictor
+    branch_predictor bp_inst (
+        .clk(clk),
+        .reset(rst),
+        .fetch_pc(pc_curr),
+        .predict_taken(predict_taken),
+        .update_enable(branch_EX),
+        .branch_pc(pc_ID_EX),
+        .branch_taken(branch_taken_EX)
+    );
+
+
     // Cycle counter and debug display
     reg [31:0] cycle = 0;
     always @(posedge clk) begin
@@ -448,8 +478,10 @@ if_stage pc_if_imem (
     if (jump_r)
      $display("JALR redirect to %h (rs1=%h imm=%h)",
          jalr_target_EX, alu_A, imm_EX);
-  end
+    end
 end
+
+
 
 
 endmodule
