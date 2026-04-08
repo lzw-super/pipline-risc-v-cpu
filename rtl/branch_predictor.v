@@ -1,46 +1,105 @@
+//============================================================================
+// 文件名: branch_predictor.v
+// 功能描述: 分支历史表（Branch History Table, BHT）
+//
+// 分支历史表使用2位饱和计数器预测分支行为。
+// 这是一个简单但有效的动态分支预测方法。
+//
+// 2位饱和计数器状态：
+//   00 - 强不跳转（Strongly Not Taken）
+//   01 - 弱不跳转（Weakly Not Taken）
+//   10 - 弱跳转（Weakly Taken）
+//   11 - 强跳转（Strongly Taken）
+//
+// 预测规则：
+//   - 计数器最高位=1：预测跳转
+//   - 计数器最高位=0：预测不跳转
+//
+// 更新规则：
+//   - 分支实际跳转：计数器+1（最大为11）
+//   - 分支实际不跳转：计数器-1（最小为00）
+//
+// 作者: vlsienthusiast00x
+// 适用对象: RISC-V CPU 初学者
+//============================================================================
+
 module branch_predictor (
-    input clk,
-    input reset,
+    //--- 系统信号 ---
+    input clk,                        // 系统时钟
+    input reset,                      // 异步复位信号
 
-    // === FETCH STAGE ===
-    input [31:0] fetch_pc,
-    output reg predict_taken,
+    //--- 取指阶段接口（预测） ---
+    input [31:0] fetch_pc,            // 当前取指的PC地址
+    output reg predict_taken,         // 预测结果：是否跳转
 
-    // === BRANCH RESOLUTION STAGE ===
-    input update_enable,
-    input [31:0] branch_pc,
-    input branch_taken
+    //--- 分支判决接口（更新） ---
+    // 当分支指令实际执行时，使用这些信号更新计数器
+    input update_enable,              // 更新使能（遇到分支指令）
+    input [31:0] branch_pc,           // 分支指令的PC地址
+    input branch_taken                // 分支实际是否跳转
 );
 
+    //==========================================================================
+    // 参数配置
+    //==========================================================================
+
+    // BHT表大小：256条目
+    // 每个条目存储一个2位计数器
     parameter BHT_ENTRIES = 256;
-    parameter BHT_INDEX_BITS = 8;
+    parameter BHT_INDEX_BITS = 8;     // 索引位数：log2(256) = 8
 
-    // 2-bit saturating counters
-    reg [1:0] bht [0:BHT_ENTRIES-1];
+    //==========================================================================
+    // BHT存储
+    // 256个2位饱和计数器
+    //==========================================================================
 
-    wire [BHT_INDEX_BITS-1:0] fetch_index;
-    wire [BHT_INDEX_BITS-1:0] update_index;
+    reg [1:0] bht [0:BHT_ENTRIES-1];  // 分支历史表
 
-    assign fetch_index  = fetch_pc[BHT_INDEX_BITS+1:2];
-    assign update_index = branch_pc[BHT_INDEX_BITS+1:2];
+    //==========================================================================
+    // 索引计算
+    // 使用PC的中间位作为索引
+    // PC[9:2]：跳过最低2位（字节对齐），使用8位作为索引
+    //==========================================================================
 
-    // Prediction logic
+    wire [BHT_INDEX_BITS-1:0] fetch_index;   // 取指时的BHT索引
+    wire [BHT_INDEX_BITS-1:0] update_index;  // 更新时的BHT索引
+
+    assign fetch_index  = fetch_pc[BHT_INDEX_BITS+1:2];   // 取指PC对应的索引
+    assign update_index = branch_pc[BHT_INDEX_BITS+1:2];  // 分支PC对应的索引
+
+    //==========================================================================
+    // 预测逻辑（组合逻辑）
+    // 根据BHT条目最高位决定预测结果
+    //==========================================================================
+
     always @(*) begin
-        predict_taken = bht[fetch_index][1]; // MSB = prediction
+        // 计数器最高位决定预测
+        // 1x（10或11）→ 预测跳转
+        // 0x（00或01）→ 预测不跳转
+        predict_taken = bht[fetch_index][1];  // MSB = prediction
     end
 
-    // Update logic
-    integer i;
+    //==========================================================================
+    // 更新逻辑（同步逻辑）
+    // 当分支实际执行后，根据实际结果更新计数器
+    //==========================================================================
+
+    integer i;  // 循环变量，用于复位初始化
     always @(posedge clk or posedge reset) begin
         if (reset) begin
+            // 复位时初始化所有计数器为"弱不跳转"
+            // 这是一个保守的初始状态，假设分支大概率不跳转
             for (i = 0; i < BHT_ENTRIES; i = i + 1) begin
-                bht[i] <= 2'b01; // Weakly not taken
+                bht[i] <= 2'b01;  // Weakly Not Taken
             end
         end else if (update_enable) begin
+            // 分支指令执行后更新计数器
             if (branch_taken) begin
+                // 实际跳转：计数器递增（饱和在11）
                 if (bht[update_index] != 2'b11)
                     bht[update_index] <= bht[update_index] + 1;
             end else begin
+                // 实际不跳转：计数器递减（饱和在00）
                 if (bht[update_index] != 2'b00)
                     bht[update_index] <= bht[update_index] - 1;
             end

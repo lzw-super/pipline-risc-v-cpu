@@ -1,96 +1,229 @@
+//============================================================================
+// 文件名: if_stage.v
+// 功能描述: RISC-V 流水线 CPU 的取指阶段(IF Stage)
+//
+// 取指阶段是流水线的第一阶段，主要功能包括：
+//   1. 根据PC(程序计数器)从指令内存读取指令
+//   2. 管理PC的更新（顺序执行、分支跳转、预测跳转）
+//   3. 支持压缩指令(RV32C)的半字访问
+//   4. 处理流水线控制信号（暂停、刷新）
+//
+// 作者: vlsienthusiast00x
+// 适用对象: RISC-V CPU 初学者
+//============================================================================
+
 module if_stage (
-    input  wire        clk,
-    input  wire        rst,
-    input  wire        stall,
-    input  wire        flush,
-    input  wire [31:0] jalr_target,
-    input  wire        is_compressed,   // from ID for current instr (optional, see below)
+    //--- 系统信号 ---
+    input  wire        clk,        // 系统时钟，所有操作同步于此时钟
+    input  wire        rst,        // 异步复位信号，高电平有效
 
-    input  wire        branch_taken,
-    input  wire [31:0] pc_branch,
-    input  wire [31:0] imm,
-    input  wire        jump,
-    input  wire        jump_r,
-    input  wire [31:0] rs1value,
-    input  wire [31:0] jump_target,
+    //--- 流水线控制信号 ---
+    input  wire        stall,      // 暂停信号：暂停时PC不更新，保持当前指令
+    input  wire        flush,      // 刷新信号：刷新时插入NOP，清除错误指令
 
-    input  wire [31:0] din,
-    input  wire        we,
+    //--- 跳转/分支相关输入（来自EX阶段）---
+    // 这些信号用于处理控制冒险，在分支或跳转实际发生时更新PC
+    input  wire [31:0] jalr_target,    // JALR指令的目标地址：(rs1 + imm) & ~1
+    input  wire        branch_taken,   // 条件分支实际是否跳转（EX阶段判断结果）
+    input  wire [31:0] pc_branch,      // 分支指令的PC值（用于计算目标）
+    input  wire [31:0] imm,            // 立即数（分支偏移量）
+    input  wire        jump,           // JAL指令标志（无条件跳转）
+    input  wire        jump_r,         // JALR指令标志（寄存器间接跳转）
+    input  wire [31:0] rs1value,       // rs1寄存器值（用于JALR目标计算，未在本模块直接使用）
+    input  wire [31:0] jump_target,    // JAL/分支的目标地址：PC + imm
 
-    output reg  [31:0] dout,        // 32-bit: {16'b0, half} for C; full word for 32-bit
-    output reg  [31:0] next_addr,
-    output reg  [31:0] curr_addr
+    //--- 内存接口 ---
+    input  wire [31:0] din,        // 数据输入（用于初始化指令内存）
+    input  wire        we,         // 写使能（仿真时用于加载程序）
+
+    //--- 输出信号 ---
+    output reg  [31:0] dout,       // 取出的指令（32位标准或16位压缩指令高位补零）
+    output reg  [31:0] next_addr,  // 下一个PC值（用于传递给分支预测模块）
+    output reg  [31:0] curr_addr   // 当前PC值（输出给其他模块使用）
 );
 
-    // Instruction memory
-    reg [31:0] mem [0:1023];
+    //==========================================================================
+    // 指令内存定义
+    // 1024个32位字 = 4KB指令存储空间
+    // 支持从十六进制文件加载程序（通过外部机制或仿真时初始化）
+    //==========================================================================
 
-    // Read helpers
+    reg [31:0] mem [0:1023];       // 4KB指令内存，按字(4字节)组织
+
+    //==========================================================================
+    // 内存读取辅助逻辑
+    // RISC-V支持16位压缩指令，需要能够按半字(2字节)读取
+    //==========================================================================
+
+    // 当前PC地址对应的完整32位字
+    // PC的低位[11:2]作为内存索引（忽略最低2位，因为每条目4字节）
     wire [31:0] word_at_curr = mem[curr_addr[11:2]];
+
+    // 当前PC地址对应的16位半字
+    // PC[1]=0时读取低16位，PC[1]=1时读取高16位
+    // 这对于压缩指令非常重要：压缩指令可以存储在字的任意半字位置
     wire [15:0] half_at_curr = curr_addr[1] ? word_at_curr[31:16] : word_at_curr[15:0];
 
-    // Predecode “is compressed” from the actually fetched halfword
-    // In RV32C: instr16[1:0] != 2'b11 => compressed (16-bit)
-    wire        compressed_at_curr = (half_at_curr[1:0] != 2'b11);
+    //==========================================================================
+    // 压缩指令预检测
+    // 在实际读取指令前，先判断是否为压缩指令
+    //
+    // RISC-V压缩指令编码规则：
+    //   - 16位指令的最低2位 ∈ {00, 01, 10}
+    //   - 32位指令的最低2位 = 11
+    // 这种编码方式使得处理器能够简单地区分指令长度
+    //==========================================================================
 
-    // Next PC selection — EX decision wins
+    wire compressed_at_curr = (half_at_curr[1:0] != 2'b11);
+    // compressed_at_curr = 1 → 当前指令是16位压缩指令
+    // compressed_at_curr = 0 → 当前指令是32位标准指令
+
+    //==========================================================================
+    // 下一个PC的计算逻辑
+    // 这是流水线CPU中最关键的逻辑之一
+    //
+    // PC更新优先级：
+    //   1. JALR（寄存器间接跳转）- 最高优先级，因为目标地址不确定
+    //   2. JAL（无条件跳转）- 目标地址在译码时确定
+    //   3. 分支实际跳转 - 条件分支在EX阶段判断后才确定
+    //   4. 顺序执行 - 默认情况，PC增加2或4
+    //
+    // 注意：分支预测的目标地址由外部模块提供，通过next_addr输入
+    //==========================================================================
+
+    // 重定向条件：任何需要改变PC的非顺序执行情况
     wire redirect = branch_taken || jump || jump_r;
 
-    always @(*) begin
-        if (jump_r)            next_addr = jalr_target;
-        else if (jump)         next_addr = jump_target;
-        else if (branch_taken) next_addr = jump_target;
-        else                   next_addr = curr_addr + (compressed_at_curr ? 32'd2 : 32'd4);
+    always @* begin
+        if (jump_r)
+            // JALR：使用计算好的目标地址（来自EX阶段）
+            // 目标 = (rs1 + imm) & ~1，保证地址对齐
+            next_addr = jalr_target;
+        else if (jump)
+            // JAL：使用跳转目标地址（来自EX阶段）
+            // 目标 = PC + imm
+            next_addr = jump_target;
+        else if (branch_taken)
+            // 条件分支实际跳转：使用分支目标地址
+            // 当EX阶段判断分支条件成立时更新PC
+            next_addr = jump_target;
+        else
+            // 顺序执行：PC增加指令长度
+            // 压缩指令(PC+2)，标准指令(PC+4)
+            next_addr = curr_addr + (compressed_at_curr ? 32'd2 : 32'd4);
     end
 
-    // PC register
+    //==========================================================================
+    // PC寄存器更新逻辑
+    // PC在每个时钟周期更新，除非：
+    //   1. 复位(rst=1)：PC清零
+    //   2. 暂停(stall=1)：PC保持不变（处理加载-使用冒险）
+    //   3. 重定向(redirect=1)：PC立即更新到新目标
+    //==========================================================================
+
     always @(posedge clk or posedge rst) begin
         if (rst)
+            // 复位时PC归零，从地址0开始执行
             curr_addr <= 32'h0;
         else if (redirect)
+            // 重定向时立即更新PC（不等待下一周期）
+            // 这是为了减少分支延迟，尽快跳转到正确地址
             curr_addr <= next_addr;
         else if (!stall)
+            // 正常顺序执行时，PC按计算值更新
             curr_addr <= next_addr;
+        // stall=1时，PC保持不变（流水线暂停）
     end
 
-    // Synchronous write port (init / load)
+    //==========================================================================
+    // 指令内存写入接口
+    // 用于仿真时加载测试程序
+    //==========================================================================
+
     always @(posedge clk) begin
         if (we)
+            // 写使能有效时，将数据写入当前地址对应的内存单元
             mem[curr_addr[11:2]] <= din;
     end
 
-    // Fetch/format instruction for decode
-    // If compressed: present zero-extended 16-bit to ID
-    // If 32-bit: present full word (must be at PC[1]==0)
+    //==========================================================================
+    // 指令格式化和输出
+    // 根据指令类型（压缩或标准）正确格式化输出
+    //==========================================================================
+
+    // 下一个地址的预读取（用于重定向时快速获取指令）
     wire [31:0] word_at_next = mem[next_addr[11:2]];
     wire [15:0] half_at_next = next_addr[1] ? word_at_next[31:16] : word_at_next[15:0];
     wire        compressed_at_next = (half_at_next[1:0] != 2'b11);
 
     always @(posedge clk) begin
         if (redirect) begin
+            // 重定向时，立即从新地址读取指令
+            // 压缩指令：高位补零，输出16位值
+            // 标准指令：输出完整32位值
             dout <= compressed_at_next ? {16'b0, half_at_next} : word_at_next;
         end else if (flush) begin
-            dout <= 32'h00000013; // NOP
+            // 刷新时，插入NOP指令
+            // NOP = ADDI x0, x0, 0 = 32'h00000013
+            // 这会清除流水线中的错误指令
+            dout <= 32'h00000013;
         end else if (!stall) begin
+            // 正常取指：从当前地址读取指令
             dout <= compressed_at_curr ? {16'b0, half_at_curr} : word_at_curr;
         end
-        // else: hold dout during stall
+        // stall=1时，保持dout不变（不读取新指令）
     end
 
-    // Example init: two compressed in one word, then a normal
-    initial begin
-      mem[0] = 32'h00000093;
-      mem[1] = 32'h00600113;
-      mem[2] = 32'h00108093;
-      mem[3] = 32'hfe209ee3;
-      mem[4] = 32'h00000013;
-    end
+    //==========================================================================
+    // 指令内存初始化（仿真用）
+    //==========================================================================
+    //
+    // 支持两种初始化方式：
+    //   方式1：硬编码初始化（默认）
+    //   方式2：从 HEX 文件加载（定义 USE_HEX_FILE 宏启用）
+    //
+    // 编译时选择：
+    //   vcs ... +define+USE_HEX_FILE=\"program.hex\" ...
+    //   或
+    //   iverilog ... -DUSE_HEX_FILE=\"program.hex\" ...
+    //==========================================================================
 
-    // Debug
+    `ifdef USE_HEX_FILE
+        // 从 HEX 文件加载程序
+        // HEX 文件格式：每行一个 32 位十六进制数据
+        initial begin
+            $display("Loading program from hex file: %s", `USE_HEX_FILE);
+            $readmemh(`USE_HEX_FILE, mem);
+            $display("Program loaded successfully!");
+        end
+    `else
+        // 默认：硬编码测试程序
+        // 这是一些简单的测试指令，用于基本功能验证
+        initial begin
+            $display("Using built-in test program (no hex file specified)");
+            // 内存初始化示例：几条简单的指令
+            // 实际使用时，应通过 $readmemh 加载编译后的 hex 文件
+            mem[0] = 32'h00000093;   // ADDI x1, x0, 0  (x1 = 0)
+            mem[1] = 32'h00600113;   // ADDI x2, x0, 6  (x2 = 6)
+            mem[2] = 32'h00108093;   // ADDI x1, x1, 1  (x1 = x1 + 1)
+            mem[3] = 32'hfe209ee3;   // BNE x1, x2, -8  (循环直到x1==x2)
+            mem[4] = 32'h00000013;   // NOP (循环结束后执行)
+        end
+    `endif
+
+    //==========================================================================
+    // 调试输出
+    // 打印取指阶段的状态，便于理解流水线行为
+    //==========================================================================
+
     always @(posedge clk) begin
+        // 打印当前取指状态
         $strobe("IF: PC=%h, dout=%h, C=%0d", curr_addr, dout, compressed_at_curr);
+
+        // 当发生分支或跳转时，打印重定向信息
         if (branch_taken || jump)
             $display("Redirect to %h due to %s (pc_branch=%h imm=%h)",
-                     jump_target, jump ? "JAL" : "Branch", pc_branch, imm);
+                    jump_target, jump ? "JAL" : "Branch", pc_branch, imm);
     end
+
 endmodule

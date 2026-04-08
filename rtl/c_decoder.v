@@ -1,159 +1,393 @@
+//============================================================================
+// 文件名: c_decoder.v
+// 功能描述: 压缩指令解码器（Compressed Instruction Decoder）
+//
+// RISC-V C扩展（RV32C）支持16位压缩指令，提高代码密度。
+// 本模块将16位压缩指令转换为等效的32位标准指令，
+// 使得后续流水线阶段无需区分压缩和标准指令。
+//
+// 压缩指令格式：
+//   - quadrant 0 (00): 栈指针相关指令
+//   - quadrant 1 (01): 控制流和立即数指令
+//   - quadrant 2 (10): 扩展栈指针和寄存器操作指令
+//
+// 作者: vlsienthusiast00x
+// 适用对象: RISC-V CPU 初学者
+//============================================================================
+
 module c_decoder (
-    input  wire [15:0] c_instr,         // 16-bit compressed instruction
-    output reg  [31:0] expanded_instr   // 32-bit equivalent
+    //--- 输入 ---
+    input  wire [15:0] c_instr,      // 16位压缩指令
+
+    //--- 输出 ---
+    output reg  [31:0] expanded_instr // 32位等效指令
 );
 
-    // RISC-V opcode constants
-    localparam OPCODE_OP_IMM  = 7'b0010011;
-    localparam OPCODE_OP      = 7'b0110011;
-    localparam OPCODE_LOAD    = 7'b0000011;
-    localparam OPCODE_STORE   = 7'b0100011;
-    localparam OPCODE_JAL     = 7'b1101111;
-    localparam OPCODE_BRANCH  = 7'b1100011;
-    localparam OPCODE_LUI     = 7'b0110111;
-    localparam OPCODE_JALR = 7'b1100111;
+    //==========================================================================
+    // RISC-V操作码常量定义
+    // 用于构建扩展后的32位指令
+    //==========================================================================
 
-    // Temporary registers (must be declared here in Verilog-2001)
-    reg [4:0] rd;
-    reg [4:0] rs2;
-    reg [4:0] rs1;
-    reg [11:0] imm;
+    localparam OPCODE_OP_IMM  = 7'b0010011;  // 立即数操作（ADDI等）
+    localparam OPCODE_OP      = 7'b0110011;  // 寄存器操作（ADD等）
+    localparam OPCODE_LOAD    = 7'b0000011;  // 加载（LW）
+    localparam OPCODE_STORE   = 7'b0100011;  // 存储（SW）
+    localparam OPCODE_JAL     = 7'b1101111;  // 无条件跳转（JAL）
+    localparam OPCODE_BRANCH  = 7'b1100011;  // 条件分支（BEQ等）
+    localparam OPCODE_LUI     = 7'b0110111;  // 加载高位立即数（LUI）
+    localparam OPCODE_JALR    = 7'b1100111;  // 寄存器跳转（JALR）
+
+    //==========================================================================
+    // 内部寄存器（Verilog-2001要求组合逻辑变量在always外声明）
+    //==========================================================================
+
+    reg [4:0] rd;      // 目标寄存器
+    reg [4:0] rs2;     // 源寄存器2
+    reg [4:0] rs1;     // 源寄存器1
+    reg [11:0] imm;    // 12位立即数
+
+    //==========================================================================
+    // 压缩指令解码主逻辑
+    // 根据指令的最低2位(quadrant)确定指令类型
+    //==========================================================================
 
     always @(*) begin
-        // Default: NOP (ADDI x0, x0, 0)
+        // 默认输出：NOP指令（ADDI x0, x0, 0）
+        // 对于不支持的压缩指令模式，输出NOP
         expanded_instr = 32'h00000013;
         rd  = 5'd0;
         rs2 = 5'd0;
         imm = 12'd0;
 
         case (c_instr[1:0])
+
+            //======================================================================
+            // Quadrant 0 (c_instr[1:0] = 00)
+            // 栈指针相关指令，使用s0-s7寄存器组
+            //======================================================================
             2'b00: begin
                case (c_instr[15:13])
+
+                   //--------------------------------------------------------------
+                   // C.ADDI4SPN: 立即数加栈指针（非零立即数）
+                   // 功能：rd = sp + nzuimm
+                   // 用途：快速调整栈帧指针
+                   //--------------------------------------------------------------
                    3'b000: begin // C.ADDI4SPN
-                       rd  = {2'b01, c_instr[4:2]};
+                       // 目标寄存器：s0-s7组中的某个
+                       // 编码：rd' = c_instr[4:2]，实际rd = 8 + rd'
+                       rd  = {2'b01, c_instr[4:2]};  // x8-x15
+
+                       // 立即数编码（复杂）：
+                       // nzuimm[5:4] = c_instr[12:11]
+                       // nzuimm[9:6] = c_instr[10:7]
+                       // nzuimm[2]   = c_instr[5]
+                       // nzuimm[3]   = c_instr[6]
                        imm = { c_instr[10:7], c_instr[12:11], c_instr[5], c_instr[6], 2'b00 };
+
+                       // 构建32位指令：ADDI rd, x2, imm
+                       // I型格式：imm[11:0] | rs1 | funct3 | rd | opcode
                        expanded_instr = { imm, 5'd2, 3'b000, rd, OPCODE_OP_IMM };
                    end
+
+                   //--------------------------------------------------------------
+                   // C.LW: 加载字（压缩格式）
+                   // 功能：从内存加载32位到寄存器
+                   //--------------------------------------------------------------
                    3'b010: begin // C.LW
+                       // 目标寄存器：s0-s7组
                        rd  = {2'b01, c_instr[4:2]};
+
+                       // 基址寄存器：s0-s7组
                        rs1 = {2'b01, c_instr[9:7]};
+
+                       // 偏移量编码：
+                       // uimm[5:3] = c_instr[12:10]
+                       // uimm[2]   = c_instr[6]
+                       // uimm[7:6] = 0（高2位为0）
                        imm = {5'b0, c_instr[5], c_instr[12:10], c_instr[6], 2'b00};
+
+                       // 构建32位指令：LW rd, rs1, imm
                        expanded_instr = { imm, rs1, 3'b010, rd, OPCODE_LOAD };
                    end
+
+                   //--------------------------------------------------------------
+                   // C.SW: 存储字（压缩格式）
+                   // 功能：将寄存器值存储到内存
+                   //--------------------------------------------------------------
                    3'b110: begin // C.SW
+                       // 数据寄存器：s0-s7组
                        rs2 = {2'b01, c_instr[4:2]};
+
+                       // 基址寄存器：s0-s7组
                        rs1 = {2'b01, c_instr[9:7]};
+
+                       // 偏移量编码（与C.LW类似）
                        imm = {5'b0, c_instr[5], c_instr[12], c_instr[11:10], c_instr[6], 2'b00};
+
+                       // 构建32位指令：SW rs2, rs1, imm
+                       // S型格式：imm[11:5] | rs2 | rs1 | funct3 | imm[4:0] | opcode
                        expanded_instr = { imm[11:5], rs2, rs1, 3'b010, imm[4:0], OPCODE_STORE };
                    end
+
+                   //--------------------------------------------------------------
+                   // 其他quadrant 0指令：未实现，输出NOP
+                   //--------------------------------------------------------------
                    default: begin
-                       expanded_instr = 32'h00000013; // NOP for unsupported patterns
+                       expanded_instr = 32'h00000013; // NOP
                    end
                endcase
            end
 
+            //======================================================================
+            // Quadrant 1 (c_instr[1:0] = 01)
+            // 控制流和立即数指令
+            //======================================================================
             2'b01: begin
                 case (c_instr[15:13])
+
+                    //--------------------------------------------------------------
+                    // C.ADDI: 立即数加（寄存器自增/自减）
+                    // 功能：rd = rd + nzimm（非零立即数）
+                    //--------------------------------------------------------------
                     3'b000: begin // C.ADDI
-                        rd  = c_instr[11:7];
-                        imm = { {6{c_instr[12]}}, c_instr[6:2] }; // sign-extend
+                        rd  = c_instr[11:7];   // 目标寄存器（任意）
+
+                        // 立即数：符号扩展6位值
+                        // nzimm[5:0] = c_instr[6:2]
+                        imm = { {6{c_instr[12]}, c_instr[6:2] };
+
+                        // 构建ADDI指令
                         expanded_instr = { imm, rd, 3'b000, rd, OPCODE_OP_IMM };
                     end
+
+                    //--------------------------------------------------------------
+                    // C.JAL: 压缩跳转并链接（RV32专用）
+                    // 功能：跳转到目标地址，保存返回地址到x1
+                    //--------------------------------------------------------------
                     3'b001: begin // C.JAL (RV32 only)
-                        imm = { {12{c_instr[12]}}, c_instr[8], c_instr[10:9], c_instr[6],
-                                c_instr[7], c_instr[2], c_instr[11], c_instr[5:3], 1'b0 };
-                        expanded_instr = { imm, 5'd1, OPCODE_JAL }; // rd = x1 (link reg)
+                        // 立即数编码（复杂，11位）：
+                        // jump target的各个位分散在指令的不同位置
+                        imm = { {12{c_instr[12]}, c_instr[8], c_instr[10:9],
+                                c_instr[6], c_instr[7], c_instr[2],
+                                c_instr[11], c_instr[5:3], 1'b0 };
+
+                        // 构建JAL指令，目标寄存器为x1（返回地址寄存器）
+                        expanded_instr = { imm, 5'd1, OPCODE_JAL }; // rd = x1
                     end
+
+                    //--------------------------------------------------------------
+                    // C.LI: 加载立即数
+                    // 功能：rd = imm（小立即数加载）
+                    //--------------------------------------------------------------
                     3'b010: begin // C.LI
-                        rd  = c_instr[11:7];
-                        imm = { {6{c_instr[12]}}, c_instr[6:2] };
+                        rd  = c_instr[11:7];   // 目标寄存器
+
+                        // 立即数：符号扩展6位
+                        imm = { {6{c_instr[12]}, c_instr[6:2] };
+
+                        // 构建ADDI指令，rs1=x0（等同于LI）
                         expanded_instr = { imm, 5'd0, 3'b000, rd, OPCODE_OP_IMM };
                     end
+
+                    //--------------------------------------------------------------
+                    // C.LUI / C.ADDI16SP
+                    // 两种指令共用此编码空间，根据rd区分
+                    //--------------------------------------------------------------
                     3'b011: begin // C.LUI / C.ADDI16SP
                         rd  = c_instr[11:7];
-                        if (rd == 5'd2) begin // C.ADDI16SP
-                            imm = { {3{c_instr[12]}}, c_instr[4:3], c_instr[5],
-                                    c_instr[2], c_instr[6], 4'b0000 };
+
+                        if (rd == 5'd2) begin
+                            // C.ADDI16SP: 栈指针调整
+                            // 功能：sp = sp + nzimm
+                            // 立即数编码（更大的范围）
+                            imm = { {3{c_instr[12]}, c_instr[4:3],
+                                    c_instr[5], c_instr[2], c_instr[6], 4'b0000 };
+
                             expanded_instr = { imm, 5'd2, 3'b000, 5'd2, OPCODE_OP_IMM };
-                        end else begin // C.LUI
-                            imm = { {14{c_instr[12]}}, c_instr[6:2], 12'b0 };
+                        end else begin
+                            // C.LUI: 加载高位立即数
+                            // 功能：rd = imm << 12
+                            // 立即数编码：高20位
+                            imm = { {14{c_instr[12]}, c_instr[6:2], 12'b0 };
+
+                            // 构建LUI指令
                             expanded_instr = { imm[31:12], rd, OPCODE_LUI };
                         end
                     end
-                    3'b100: begin // C.SRLI / C.SRAI / C.ANDI
+
+                    //--------------------------------------------------------------
+                    // C.SRLI / C.SRAI / C.ANDI
+                    // 这三种指令共用编码空间
+                    //--------------------------------------------------------------
+                    3'b100: begin
+                        // 寄存器：s0-s7组
                         rs1 = {2'b01, c_instr[9:7]};
-                        if (c_instr[11:10] == 2'b00) begin // SRLI
+
+                        if (c_instr[11:10] == 2'b00) begin
+                            // C.SRLI: 逻辑右移
+                            // 立即数：移位量
                             imm = {7'b0, c_instr[6:2]};
+
                             expanded_instr = { imm, rs1, 3'b101, rs1, OPCODE_OP_IMM };
-                        end else if (c_instr[11:10] == 2'b01) begin // SRAI
+                        end else if (c_instr[11:10] == 2'b01) begin
+                            // C.SRAI: 算术右移
+                            // funct7 = 0100000 表示算术右移
                             imm = {7'b0100000, c_instr[6:2]};
+
                             expanded_instr = { imm, rs1, 3'b101, rs1, OPCODE_OP_IMM };
-                        end else if (c_instr[11:10] == 2'b10) begin // ANDI
-                            imm = { {6{c_instr[12]}}, c_instr[6:2] };
+                        end else if (c_instr[11:10] == 2'b10) begin
+                            // C.ANDI: 与立即数
+                            // 立即数：符号扩展
+                            imm = { {6{c_instr[12]}, c_instr[6:2] };
+
                             expanded_instr = { imm, rs1, 3'b111, rs1, OPCODE_OP_IMM };
                         end
                     end
+
+                    //--------------------------------------------------------------
+                    // C.J: 压缩无条件跳转
+                    // 功能：跳转到目标地址（不保存返回地址）
+                    //--------------------------------------------------------------
                     3'b101: begin // C.J
-                        imm = { {12{c_instr[12]}}, c_instr[8], c_instr[10:9], c_instr[6],
-                                c_instr[7], c_instr[2], c_instr[11], c_instr[5:3], 1'b0 };
-                        expanded_instr = { imm, 5'd0, OPCODE_JAL }; // rd = x0
+                        // 立即数编码（与C.JAL相同）
+                        imm = { {12{c_instr[12]}, c_instr[8], c_instr[10:9],
+                                c_instr[6], c_instr[7], c_instr[2],
+                                c_instr[11], c_instr[5:3], 1'b0 };
+
+                        // 构建JAL指令，rd=x0（不保存返回地址）
+                        expanded_instr = { imm, 5'd0, OPCODE_JAL };
                     end
+
+                    //--------------------------------------------------------------
+                    // C.BEQZ: 压缩等于零分支
+                    // 功能：如果寄存器为零则跳转
+                    //--------------------------------------------------------------
                     3'b110: begin // C.BEQZ
+                        // 寄存器：s0-s7组
                         rs1 = {2'b01, c_instr[9:7]};
-                        imm = { {4{c_instr[12]}}, c_instr[6:5], c_instr[2],
+
+                        // 偏移量编码
+                        imm = { {4{c_instr[12]}, c_instr[6:5], c_instr[2],
                                 c_instr[11:10], c_instr[4:3], 1'b0 };
+
+                        // 构建BEQ指令，rs2=x0（与零比较）
                         expanded_instr = { imm[11:5], rs1, 5'd0, 3'b000, imm[4:0], OPCODE_BRANCH };
                     end
+
+                    //--------------------------------------------------------------
+                    // C.BNEZ: 压缩不等于零分支
+                    // 功能：如果寄存器非零则跳转
+                    //--------------------------------------------------------------
                     3'b111: begin // C.BNEZ
                         rs1 = {2'b01, c_instr[9:7]};
-                        imm = { {4{c_instr[12]}}, c_instr[6:5], c_instr[2],
+
+                        imm = { {4{c_instr[12]}, c_instr[6:5], c_instr[2],
                                 c_instr[11:10], c_instr[4:3], 1'b0 };
+
+                        // 构建BNE指令，rs2=x0
                         expanded_instr = { imm[11:5], rs1, 5'd0, 3'b001, imm[4:0], OPCODE_BRANCH };
                     end
+
+                    //--------------------------------------------------------------
+                    // 其他quadrant 1指令：未实现
+                    //--------------------------------------------------------------
                     default: begin
                         expanded_instr = 32'h00000013; // NOP
                     end
                 endcase
             end
 
+            //======================================================================
+            // Quadrant 2 (c_instr[1:0] = 10)
+            // 扩展栈指针和寄存器操作指令
+            //======================================================================
             2'b10: begin
                 case (c_instr[15:13])
+
+                    //--------------------------------------------------------------
+                    // C.SLLI: 常量左移
+                    // 功能：rd = rd << shamt
+                    //--------------------------------------------------------------
                     3'b000: begin // C.SLLI
-                        rd  = c_instr[11:7];
+                        rd  = c_instr[11:7];    // 目标寄存器
+
+                        // 移位量：5位
                         imm = {7'b0, c_instr[6:2]};
+
+                        // 构建SLLI指令
                         expanded_instr = { imm, rd, 3'b001, rd, OPCODE_OP_IMM };
                     end
+
+                    //--------------------------------------------------------------
+                    // C.LWSP: 从栈指针位置加载
+                    // 功能：从sp+offset加载32位到rd
+                    //--------------------------------------------------------------
                     3'b010: begin // C.LWSP
-                        rd  = c_instr[11:7];
+                        rd  = c_instr[11:7];    // 目标寄存器
+
+                        // 偏移量编码（比C.LW更大的范围）
                         imm = {4'b0, c_instr[3:2], c_instr[12], c_instr[6:4], 2'b00};
+
+                        // 构建LW指令，基址为sp(x2)
                         expanded_instr = { imm, 5'd2, 3'b010, rd, OPCODE_LOAD };
                     end
+
+                    //--------------------------------------------------------------
+                    // C.MV / C.ADD / C.JR / C.JALR
+                    // 四种指令共用此编码空间，通过控制位区分
+                    //--------------------------------------------------------------
                     3'b100: begin
                         if (c_instr[12] == 1'b0 && c_instr[6:2] != 5'd0) begin
-                            // C.MV
+                            // C.MV: 寄存器复制
+                            // 功能：rd = rs2
                             rd  = c_instr[11:7];
                             rs2 = c_instr[6:2];
+
+                            // 构建ADD指令，rs1=x0
                             expanded_instr = { 7'b0000000, rs2, rd, 3'b000, rd, OPCODE_OP };
                         end else if (c_instr[12] == 1'b1 && c_instr[6:2] != 5'd0) begin
-                            // C.ADD
+                            // C.ADD: 寄存器加
+                            // 功能：rd = rd + rs2
                             rd  = c_instr[11:7];
                             rs2 = c_instr[6:2];
+
+                            // 构建ADD指令
                             expanded_instr = { 7'b0000000, rs2, rd, 3'b000, rd, OPCODE_OP };
                         end else if (c_instr[12] == 1'b0 && c_instr[6:2] == 5'd0) begin
-                            // C.JR
+                            // C.JR: 寄存器跳转
+                            // 功能：跳转到rs1位置，不保存返回地址
                             rs1 = c_instr[11:7];
+
+                            // 构建JALR指令，rd=x0，imm=0
                             expanded_instr = { 12'b0, rs1, 3'b000, 5'd0, OPCODE_JALR };
                         end else if (c_instr[12] == 1'b1 && c_instr[6:2] == 5'd0) begin
-                            // C.JALR
+                            // C.JALR: 寄存器跳转并链接
+                            // 功能：跳转到rs1位置，保存返回地址到x1
                             rs1 = c_instr[11:7];
+
+                            // 构建JALR指令，rd=x1
                             expanded_instr = { 12'b0, rs1, 3'b000, 5'd1, OPCODE_JALR };
                         end
                     end
+
+                    //--------------------------------------------------------------
+                    // C.SWSP: 存储到栈指针位置
+                    // 功能：将rs2存储到sp+offset
+                    //--------------------------------------------------------------
                     3'b110: begin // C.SWSP
-                        rs2 = c_instr[6:2];
+                        rs2 = c_instr[6:2];     // 数据寄存器
+
+                        // 偏移量编码
                         imm = {4'b0, c_instr[8:7], c_instr[12:9], 2'b00};
+
+                        // 构建SW指令，基址为sp(x2)
                         expanded_instr = { imm[11:5], rs2, 5'd2, 3'b010, imm[4:0], OPCODE_STORE };
                     end
+
+                    //--------------------------------------------------------------
+                    // 其他quadrant 2指令：未实现
+                    //--------------------------------------------------------------
                     default: begin
                         expanded_instr = 32'h00000013; // NOP
                     end

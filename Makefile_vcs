@@ -1,0 +1,171 @@
+#============================================================================
+# 文件名: Makefile_vcs
+# 功能描述: VCS + Verdi 联合仿真 Makefile
+#
+# 使用方法:
+#   make -f Makefile_vcs compile    # 编译
+#   make -f Makefile_vcs sim        # 运行仿真
+#   make -f Makefile_vcs verdi      # 打开 Verdi 查看波形
+#   make -f Makefile_vcs all        # 编译+仿真
+#   make -f Makefile_vcs clean      # 清理
+#
+# 前提条件:
+#   - VCS 已安装并配置环境变量
+#   - Verdi 已安装并配置环境变量
+#   - NOVAS_HOME 环境变量已设置
+#
+# 作者: vlsienthusiast00x
+# 适用对象: RISC-V CPU 初学者
+#============================================================================
+
+#============================================================================
+# 变量定义
+#============================================================================
+
+#--- 工具配置 ---
+VCS         = vcs                           # VCS 编译器
+VERDI       = verdi                         # Verdi 波形查看器
+
+#--- 文件配置 ---
+FILE_LIST   = rtl/file.f                    # 源文件列表
+TOP_MODULE  = tb_core                       # 顶层模块
+WAVE_FILE   = tb_core.fsdb                  # 波形文件名
+SIM_EXEC    = simv                          # 仿真可执行文件
+
+#--- VCS 编译选项 ---
+VCS_FLAGS   = -full64                       # 64位编译
+VCS_FLAGS  += -fsdb                         # 启用 FSDB 波形生成
+VCS_FLAGS  += -debug_access+all             # 完全调试访问权限
+VCS_FLAGS  += +v2k                          # Verilog-2001 标准
+VCS_FLAGS  += -sverilog                     # 支持 SystemVerilog
+VCS_FLAGS  += -kdb                          # 生成 KDB 数据库
+VCS_FLAGS  += -lca                          # 生成 LCA 数据库
+VCS_FLAGS  += -timescale=1ns/1ps            # 时间精度设置
+VCS_FLAGS  += +incdir+rtl                   # 包含目录
+VCS_FLAGS  += -top $(TOP_MODULE)            # 指定顶层模块
+VCS_FLAGS  += -f $(FILE_LIST)               # 源文件列表
+VCS_FLAGS  += -lca -l vcs.log               # 日志文件
+VCS_FLAGS  += -notice                       # 显示详细信息
+VCS_FLAGS  += -line                         # 行级调试
+VCS_FLAGS  += -vpi                          # VPI 接口支持
+
+#--- 程序文件配置 ---
+# 如果定义了 HEX_FILE，则从 hex 文件加载测试程序
+# 使用方法：make -f Makefile_vcs compile HEX_FILE=rtl/instr.hex
+ifdef HEX_FILE
+VCS_FLAGS  += +define+USE_HEX_FILE=\"$(HEX_FILE)\"
+endif
+
+#--- Verdi 配置选项 ---
+VERDI_FLAGS  = -sv                          # 支持 SystemVerilog
+VERDI_FLAGS += -f $(FILE_LIST)              # 源文件列表
+VERDI_FLAGS += -ssf $(WAVE_FILE)            # 打开 FSDB 波形文件
+VERDI_FLAGS += -nologo                      # 不显示 logo
+# VERDI_FLAGS += -2001                       # Verilog-2001 标准
+
+#============================================================================
+# 目标定义
+#============================================================================
+
+#--- 默认目标 ---
+all: compile sim
+
+#--- 编译目标 ---
+compile:
+	@echo "========================================"
+	@echo "Compiling with VCS..."
+	@echo "========================================"
+	$(VCS) $(VCS_FLAGS)
+	@echo "Compilation completed!"
+	@echo "Executable: $(SIM_EXEC)"
+
+#--- 运行仿真 ---
+sim:
+	@echo "========================================"
+	@echo "Running simulation..."
+	@echo "========================================"
+	./$(SIM_EXEC)
+	@echo "Simulation completed!"
+	@echo "Wave file: $(WAVE_FILE)"
+
+#--- 打开 Verdi ---
+verdi:
+	@echo "========================================"
+	@echo "Opening Verdi..."
+	@echo "========================================"
+	$(VERDI) $(VERDI_FLAGS) &
+	@echo "Verdi opened successfully!"
+
+#--- 查看波形（使用 Verdi 的 batch 模式）---
+verdi_batch:
+	verdi -sv -f $(FILE_LIST) -ssf $(WAVE_FILE) -batch -exec verdi_script.tcl
+
+#--- 清理 ---
+clean:
+	@echo "Cleaning up..."
+	rm -f $(SIM_EXEC)
+	rm -f *.fsdb
+	rm -f *.log
+	rm -f *.key
+	rm -f *.vpd
+	rm -f *.vdb
+	rm -f DVEfiles/
+	rm -rf csrc/
+	rm -rf simv.daidir/
+	rm -rf .vcs_object_cache/
+	rm -rf .verdi_object_cache/
+	@echo "Clean completed!"
+
+#--- 只清理波形 ---
+clean_wave:
+	rm -f *.fsdb
+	rm -f *.vpd
+
+#--- 重新编译 ---
+rebuild: clean compile
+
+#============================================================================
+# 调试目标
+#============================================================================
+
+#--- 交互式调试 ---
+debug:
+	@echo "========================================"
+	@echo "Running in debug mode..."
+	@echo "========================================"
+	$(VCS) $(VCS_FLAGS) -gui
+	# 这会启动 VCS 的图形界面（DVE）
+
+#--- 生成覆盖率报告 ---
+coverage:
+	$(VCS) $(VCS_FLAGS) -cm line+cond+branch -cm_dir coverage
+	./$(SIM_EXEC)
+	urg -dir coverage
+
+#============================================================================
+# 帮助信息
+#============================================================================
+
+help:
+	@echo "========================================"
+	@echo "VCS + Verdi Makefile Usage:"
+	@echo "========================================"
+	@echo "  make -f Makefile_vcs compile  - Compile Verilog files"
+	@echo "  make -f Makefile_vcs sim      - Run simulation"
+	@echo "  make -f Makefile_vcs verdi    - Open Verdi waveform viewer"
+	@echo "  make -f Makefile_vcs all      - Compile and simulate"
+	@echo "  make -f Makefile_vcs debug    - Interactive debug mode"
+	@echo "  make -f Makefile_vcs coverage - Run with coverage"
+	@echo "  make -f Makefile_vcs clean    - Clean all generated files"
+	@echo "  make -f Makefile_vcs rebuild  - Clean and recompile"
+	@echo "========================================"
+	@echo ""
+	@echo "Load custom program:"
+	@echo "  make -f Makefile_vcs compile HEX_FILE=path/to/program.hex"
+	@echo ""
+	@echo "Prerequisites:"
+	@echo "  1. VCS installed and VCS_HOME set"
+	@echo "  2. Verdi installed and NOVAS_HOME set"
+	@echo "========================================"
+
+.PHONY: all compile sim verdi verdi_batch clean clean_wave rebuild debug coverage help

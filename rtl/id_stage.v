@@ -1,47 +1,67 @@
+//============================================================================
+// 文件名: id_stage.v
+// 功能描述: RISC-V 流水线 CPU 的译码阶段(ID Stage)
+//
+// 译码阶段是流水线的第二阶段，主要功能包括：
+//   1. 解析指令字段（opcode, funct3, funct7, rd, rs1, rs2, imm）
+//   2. 根据opcode生成控制信号，驱动后续阶段
+//   3. 从寄存器文件读取源操作数（rs1_val, rs2_val）
+//   4. 对立即数进行符号扩展
+//
+// 作者: vlsienthusiast00x
+// 适用对象: RISC-V CPU 初学者
+//============================================================================
+
 module id_stage (
-    input  wire        clk,
-    input  wire [31:0] instr,
-    input  wire        reg_write,
-    input  wire [4:0]  rd_wb,
-    input  wire [31:0] wd,
+    //--- 系统信号 ---
+    input  wire        clk,        // 系统时钟，寄存器文件写入同步于此时钟
 
-    // Decoded outputs
-    output wire  [6:0] opcode,
-    output wire  [6:0] funct7,
-    output wire  [4:0] rd,
-    output wire  [4:0] rs1,
-    output wire  [4:0] rs2,
-    output wire  [2:0] funct3,
-    output wire [31:0] imm,
+    //--- 输入信号 ---
+    input  wire [31:0] instr,      // 待译码的32位指令（压缩指令已扩展）
+    input  wire        reg_write,  // 寄存器写使能（来自WB阶段）
+    input  wire [4:0]  rd_wb,      // 目标寄存器编号（来自WB阶段）
+    input  wire [31:0] wd,         // 写回数据（来自WB阶段）
 
-    // Control signals
-    output reg         RegWrite,
-    output reg         ALUSrc,
-    output reg         MemRead,
-    output reg         MemWrite,
-    output reg         Branch,
-    output reg         Jump,
-    output reg         Jump_r,
-    output reg         memtoreg,
-    output reg   [1:0] ALUOp,
-    output reg   [2:0] branch_type,
-    output reg         AUIPC,
-    output reg         LUI,
+    //--- 译码输出：指令字段 ---
+    output wire  [6:0] opcode,     // 操作码[6:0]，决定指令类型
+    output wire  [6:0] funct7,     // 功能码7位[31:25]，用于R型指令区分操作
+    output wire  [4:0] rd,         // 目标寄存器[11:7]，写入结果的寄存器
+    output wire  [4:0] rs1,        // 源寄存器1[19:15]
+    output wire  [4:0] rs2,        // 源寄存器2[24:20]
+    output wire  [2:0] funct3,     // 功能码3位[14:12]，进一步指定操作
+    output wire [31:0] imm,        // 符号扩展后的立即数
 
-    // Register values
-    output wire [31:0] rs1_val,
-    output wire [31:0] rs2_val
+    //--- 控制信号输出 ---
+    output reg         RegWrite,   // 寄存器写使能，WB阶段写寄存器文件
+    output reg         ALUSrc,     // ALU第二操作数来源：0=rs2_val, 1=imm
+    output reg         MemRead,    // 内存读使能，加载指令(LW)有效
+    output reg         MemWrite,   // 内存写使能，存储指令(SW)有效
+    output reg         Branch,     // 分支指令标志，BEQ/BNE/BLT/BGE等
+    output reg         Jump,       // JAL指令标志（无条件跳转）
+    output reg         Jump_r,     // JALR指令标志（寄存器间接跳转）
+    output reg         memtoreg,   // 写回数据来源：0=ALU结果, 1=内存数据
+    output reg   [1:0] ALUOp,      // ALU操作类型码，决定ALUControl生成方式
+    output reg   [2:0] branch_type,// 分支类型（来自funct3），用于EX阶段判断
+    output reg         AUIPC,      // AUIPC指令标志（PC + 高位立即数）
+    output reg         LUI,        // LUI指令标志（加载高位立即数）
+
+    //--- 寄存器值输出 ---
+    output wire [31:0] rs1_val,    // rs1寄存器的值
+    output wire [31:0] rs2_val     // rs2寄存器的值
 );
 
-    //----------------------------------------------------------------------  
-    // 1. Combinational Decode
-    //----------------------------------------------------------------------  
+    //==========================================================================
+    // 第一部分：组合逻辑译码
+    // 根据指令格式解析各个字段，并进行立即数扩展
+    //==========================================================================
+
+    // 内部寄存器，用于组合逻辑赋值（Verilog语法要求）
     reg [6:0]  opcode_r, funct7_r;
     reg [4:0]  rd_r, rs1_r, rs2_r;
     reg [2:0]  funct3_r;
     reg [31:0] imm_r;
 
-
+    // 将内部寄存器连接到输出端口
     assign opcode  = opcode_r;
     assign funct7  = funct7_r;
     assign rd      = rd_r;
@@ -50,195 +70,380 @@ module id_stage (
     assign funct3  = funct3_r;
     assign imm     = imm_r;
 
+    //==========================================================================
+    // 指令字段解析
+    // RISC-V指令格式：
+    //   R型: [funct7][rs2][rs1][funct3][rd][opcode]    - 寄存器-寄存器操作
+    //   I型: [imm12][rs1][funct3][rd][opcode]          - 立即数操作、加载、JALR
+    //   S型: [imm12_high][rs2][rs1][funct3][imm12_low][opcode] - 存储
+    //   B型: [imm13_high][rs2][rs1][funct3][imm13_low][opcode] - 分支
+    //   U型: [imm20][rd][opcode]                       - 高位立即数(LUI/AUIPC)
+    //   J型: [imm21][rd][opcode]                       - 无条件跳转(JAL)
+    //==========================================================================
+
     always @(*) begin
-        // defaults
-        opcode_r = instr[6:0];
-        rd_r     = 5'd0;
-        rs1_r    = 5'd0;
-        rs2_r    = 5'd0;
-        funct3_r = 3'd0;
-        funct7_r = 7'd0;
-        imm_r    = 32'd0;
+        // 默认值：防止锁存器产生
+        opcode_r = instr[6:0];      // 操作码总是直接从指令获取
+        rd_r     = 5'd0;            // 默认目标寄存器为0（不写入）
+        rs1_r    = 5'd0;            // 默认源寄存器为0
+        rs2_r    = 5'd0;            // 默认源寄存器为0
+        funct3_r = 3'd0;            // 默认功能码为0
+        funct7_r = 7'd0;            // 默认功能码7位为0
+        imm_r    = 32'd0;           // 默认立即数为0
 
         case (opcode_r)
-            7'b0110011: begin  // R-Type
-                rd_r     = instr[11:7];
-                funct3_r = instr[14:12];
-                rs1_r    = instr[19:15];
-                rs2_r    = instr[24:20];
-                funct7_r = instr[31:25];
+            //======================================================================
+            // R型指令：寄存器-寄存器操作
+            // 格式：funct7(7) | rs2(5) | rs1(5) | funct3(3) | rd(5) | opcode(7)
+            // 包括：ADD, SUB, AND, OR, XOR, SLL, SRL, SRA, SLT, SLTU
+            //      MUL, DIV, DIVU, REM, REMU (RV32M扩展)
+            //======================================================================
+            7'b0110011: begin  // R-Type opcode
+                rd_r     = instr[11:7];   // 目标寄存器
+                funct3_r = instr[14:12];  // 功能码3位
+                rs1_r    = instr[19:15];  // 源寄存器1
+                rs2_r    = instr[24:20];  // 源寄存器2
+                funct7_r = instr[31:25];  // 功能码7位
+                // R型指令没有立即数
             end
 
-            7'b0010011,
-            7'b0000011,
-            7'b1100111: begin  // I-Type
-                rd_r     = instr[11:7];
-                funct3_r = instr[14:12];
-                rs1_r    = instr[19:15];
+            //======================================================================
+            // I型指令：立即数操作、加载、JALR
+            // 格式：imm12(12) | rs1(5) | funct3(3) | rd(5) | opcode(7)
+            // 包括：ADDI, ANDI, ORI, XORI, SLLI, SRLI, SRAI, SLTI, SLTIU
+            //      LW（加载）, JALR（跳转）
+            //======================================================================
+            7'b0010011,        // OP-IMM: 立即数算术逻辑操作
+            7'b0000011,        // LOAD: 加载指令(LW)
+            7'b1100111: begin  // JALR: 寄存器间接跳转
+                rd_r     = instr[11:7];   // 目标寄存器
+                funct3_r = instr[14:12];  // 功能码3位
+                rs1_r    = instr[19:15];  // 源寄存器1
+                // 立即数：符号扩展12位立即数[31:20]
+                // 使用最高位(instr[31])进行符号扩展
                 imm_r    = {{20{instr[31]}}, instr[31:20]};
             end
 
-            7'b0100011: begin  // S-Type
-                funct3_r = instr[14:12];
-                rs1_r    = instr[19:15];
-                rs2_r    = instr[24:20];
+            //======================================================================
+            // S型指令：存储操作
+            // 格式：imm12[11:5](7) | rs2(5) | rs1(5) | funct3(3) | imm12[4:0](5) | opcode(7)
+            // 包括：SW（存储字）
+            //======================================================================
+            7'b0100011: begin  // STORE opcode
+                funct3_r = instr[14:12];  // 功能码3位（区分SW/SH/SB）
+                rs1_r    = instr[19:15];  // 基址寄存器（内存地址基址）
+                rs2_r    = instr[24:20];  // 要存储的数据寄存器
+                // 立即数：拼接高位[31:25]和低位[11:7]，然后符号扩展
                 imm_r    = {{20{instr[31]}}, instr[31:25], instr[11:7]};
             end
 
-            7'b1100011: begin  // B-Type
-                funct3_r = instr[14:12];
-                rs1_r    = instr[19:15];
-                rs2_r    = instr[24:20];
-                imm_r    = {{19{instr[31]}}, instr[31], instr[7],
-                            instr[30:25], instr[11:8], 1'b0};
+            //======================================================================
+            // B型指令：条件分支
+            // 格式：复杂的立即数编码 | rs2(5) | rs1(5) | funct3(3) | opcode(7)
+            // 包括：BEQ, BNE, BLT, BGE, BLTU, BGEU
+            // 注意：分支立即数的编码比较特殊，某些位不在连续位置
+            //======================================================================
+            7'b1100011: begin  // BRANCH opcode
+                funct3_r = instr[14:12];  // 功能码3位（决定比较方式）
+                rs1_r    = instr[19:15];  // 比较寄存器1
+                rs2_r    = instr[24:20];  // 比较寄存器2
+                // 分支立即数编码（13位，最低位总是0）：
+                // imm[12]   = instr[31]      - 符号位
+                // imm[11]   = instr[7]       - 第11位
+                // imm[10:5] = instr[30:25]   - 第10-5位
+                // imm[4:1]  = instr[11:8]    - 第4-1位
+                // imm[0]    = 0              - 总是0（地址对齐）
+                imm_r    = {{19{instr[31]}, // 符号扩展到32位
+                            instr[31],       // imm[12]
+                            instr[7],        // imm[11]
+                            instr[30:25],    // imm[10:5]
+                            instr[11:8],     // imm[4:1]
+                            1'b0};           // imm[0] = 0
             end
 
-            7'b0110111,
-            7'b0010111: begin  // U-Type
-                rd_r   = instr[11:7];
+            //======================================================================
+            // U型指令：高位立即数操作
+            // 格式：imm20(20) | rd(5) | opcode(7)
+            // 包括：LUI（加载高位立即数）、AUIPC（PC + 高位立即数）
+            //======================================================================
+            7'b0110111,        // LUI: Load Upper Immediate
+            7'b0010111: begin  // AUIPC: Add Upper Immediate to PC
+                rd_r   = instr[11:7];      // 目标寄存器
+                // U型立即数：20位立即数放在高位，低12位补零
+                // 用于加载高20位到寄存器
                 imm_r  = {instr[31:12], 12'd0};
             end
 
-            7'b1101111: begin  // J-Type
-                rd_r   = instr[11:7];
-                imm_r  = {{11{instr[31]}}, instr[31], instr[19:12],
-                          instr[20], instr[30:21], 1'b0};
+            //======================================================================
+            // J型指令：无条件跳转(JAL)
+            // 格式：复杂的立即数编码 | rd(5) | opcode(7)
+            // 立即数编码与B型不同，需要特定的位重组
+            //======================================================================
+            7'b1101111: begin  // JAL opcode
+                rd_r   = instr[11:7];      // 目标寄存器（通常用x1作为返回地址）
+                // JAL立即数编码（21位，最低位总是0）：
+                // imm[20]   = instr[31]     - 符号位
+                // imm[19:12] = instr[19:12] - 第19-12位
+                // imm[11]   = instr[20]     - 第11位
+                // imm[10:1] = instr[30:21]  - 第10-1位
+                // imm[0]    = 0             - 总是0（地址对齐）
+                imm_r  = {{11{instr[31]},  // 符号扩展到32位
+                          instr[31],        // imm[20]
+                          instr[19:12],     // imm[19:12]
+                          instr[20],        // imm[11]
+                          instr[30:21],     // imm[10:1]
+                          1'b0};            // imm[0] = 0
             end
 
+            //======================================================================
+            // 其他指令类型（默认处理）
+            //======================================================================
             default: begin
-                // leave defaults
+                // 保持默认值，防止未定义指令导致错误
+                // 实际实现中应添加非法指令处理
             end
         endcase
     end
 
-    //----------------------------------------------------------------------  
-    // 2. Control Unit 
-    //----------------------------------------------------------------------  
+
+    //==========================================================================
+    // 第二部分：控制单元
+    // 根据opcode生成控制信号，驱动后续流水线阶段
+    // 这些控制信号将传递到EX、MEM、WB阶段
+    //==========================================================================
+
     always @(*) begin
-        // Default safe values
-        ALUSrc      = 1'b0;
-        ALUOp       = 2'b00;
-        Branch      = 1'b0;
-        branch_type = 3'b000;
-        MemRead     = 1'b0;
-        MemWrite    = 1'b0;
-        RegWrite    = 1'b0;
-        memtoreg    = 1'b0;
-        Jump        = 1'b0;
-        Jump_r      = 1'b0;
-        AUIPC       = 1'b0;
-        LUI         = 1'b0;
+        // 默认安全值：所有控制信号初始化为"不执行"状态
+        // 这是一个重要的设计原则，防止控制信号在未定义情况下产生错误行为
+        ALUSrc      = 1'b0;     // 默认：ALU第二操作数来自rs2
+        ALUOp       = 2'b00;    // 默认：ADD操作（用于加载/存储地址计算）
+        Branch      = 1'b0;     // 默认：不是分支指令
+        branch_type = 3'b000;   // 默认分支类型
+        MemRead     = 1'b0;     // 默认：不读内存
+        MemWrite    = 1'b0;     // 默认：不写内存
+        RegWrite    = 1'b0;     // 默认：不写寄存器
+        memtoreg    = 1'b0;     // 默认：写回ALU结果
+        Jump        = 1'b0;     // 默认：不是JAL
+        Jump_r      = 1'b0;     // 默认：不是JALR
+        AUIPC       = 1'b0;     // 默认：不是AUIPC
+        LUI         = 1'b0;     // 默认：不是LUI
 
         case (opcode)
+            //======================================================================
+            // R型指令：寄存器-寄存器算术逻辑操作
+            // 控制信号：
+            //   ALUSrc=0: 第二操作数来自rs2（不是立即数）
+            //   ALUOp=10: ALU控制由funct3和funct7决定
+            //   RegWrite=1: 结果写回寄存器
+            //   memtoreg=0: 写回ALU结果（不是内存数据）
+            //======================================================================
             7'b0110011: begin // R-type
-                ALUSrc   = 1'b0;
-                ALUOp    = 2'b10;
-                RegWrite = 1'b1;
-                memtoreg = 1'b0;
+                ALUSrc   = 1'b0;     // rs2作为第二操作数
+                ALUOp    = 2'b10;    // funct3/funct7决定ALU操作
+                RegWrite = 1'b1;     // 结果写回rd
+                memtoreg = 1'b0;     // 写回ALU结果
             end
 
-            7'b0010011: begin // I-type
-                ALUSrc   = 1'b1;
-                ALUOp    = 2'b00;
-                RegWrite = 1'b1;
-                memtoreg = 1'b0;
+            //======================================================================
+            // I型算术逻辑立即数指令：ADDI, ANDI, ORI, XORI, SLLI, SRLI, SRAI, SLTI
+            // 控制信号：
+            //   ALUSrc=1: 第二操作数是立即数
+            //   ALUOp=00: funct3直接决定ALU操作（简单映射）
+            //   RegWrite=1: 结果写回寄存器
+            //======================================================================
+            7'b0010011: begin // I-type (算术逻辑立即数)
+                ALUSrc   = 1'b1;     // 立即数作为第二操作数
+                ALUOp    = 2'b00;    // funct3决定操作
+                RegWrite = 1'b1;     // 结果写回rd
+                memtoreg = 1'b0;     // 写回ALU结果
             end
 
-            7'b0000011: begin // LW
-                ALUSrc   = 1'b1;
-                ALUOp    = 2'b00;
-                MemRead  = 1'b1;
-                RegWrite = 1'b1;
-                memtoreg = 1'b1;
+            //======================================================================
+            // 加载指令：LW（加载字）
+            // 控制信号：
+            //   ALUSrc=1: 地址由基址+立即数计算
+            //   MemRead=1: 从内存读取数据
+            //   RegWrite=1: 数据写回寄存器
+            //   memtoreg=1: 写回内存数据（不是ALU结果）
+            //======================================================================
+            7'b0000011: begin // LW (Load Word)
+                ALUSrc   = 1'b1;     // 地址 = rs1 + imm
+                ALUOp    = 2'b00;    // ADD操作计算地址
+                MemRead  = 1'b1;     // 读内存
+                RegWrite = 1'b1;     // 数据写回rd
+                memtoreg = 1'b1;     // 写回内存数据
             end
 
-            7'b0100011: begin // SW
-                ALUSrc   = 1'b1;
-                ALUOp    = 2'b00;
-                MemWrite = 1'b1;
+            //======================================================================
+            // 存储指令：SW（存储字）
+            // 控制信号：
+            //   ALUSrc=1: 地址由基址+立即数计算
+            //   MemWrite=1: 写入内存
+            //   RegWrite=0: 不写回寄存器（存储不产生结果）
+            //======================================================================
+            7'b0100011: begin // SW (Store Word)
+                ALUSrc   = 1'b1;     // 地址 = rs1 + imm
+                ALUOp    = 2'b00;    // ADD操作计算地址
+                MemWrite = 1'b1;     // 写内存
+                // RegWrite = 0（默认值）
             end
 
+            //======================================================================
+            // 分支指令：BEQ, BNE, BLT, BGE, BLTU, BGEU
+            // 控制信号：
+            //   ALUSrc=0: 比较两个寄存器值
+            //   ALUOp=01: SUB操作用于比较
+            //   Branch=1: 分支指令标志
+            //   branch_type=funct3: 决定比较方式
+            //======================================================================
             7'b1100011: begin // Branch
-                ALUSrc      = 1'b0;
-                ALUOp       = 2'b01;
-                Branch      = 1'b1;
-                branch_type = funct3;
+                ALUSrc      = 1'b0;     // 比较rs1和rs2
+                ALUOp       = 2'b01;    // SUB用于比较
+                Branch      = 1'b1;     // 分支指令标志
+                branch_type = funct3;   // 传递分支类型到EX阶段
             end
 
-            7'b0110111: begin // LUI
-                ALUSrc   = 1'b1;
-                ALUOp    = 2'b00;
-                RegWrite = 1'b1;
-                memtoreg = 1'b0;
-                LUI      = 1'b1;
+            //======================================================================
+            // LUI：加载高位立即数
+            // 功能：将20位立即数加载到寄存器的高20位，低12位为零
+            // 控制信号：
+            //   ALUSrc=1: 使用立即数
+            //   LUI=1: 特殊标志，ALU直接输出立即数（B输入为0）
+            //======================================================================
+            7'b0110111: begin // LUI (Load Upper Immediate)
+                ALUSrc   = 1'b1;     // 使用立即数
+                ALUOp    = 2'b00;    // ADD操作
+                RegWrite = 1'b1;     // 写回rd
+                memtoreg = 1'b0;     // 写回ALU结果
+                LUI      = 1'b1;     // LUI特殊标志
             end
 
-            7'b1101111: begin // JAL
-                Jump     = 1'b1;
-                ALUSrc   = 1'b0;
-                ALUOp    = 2'b00;
-                RegWrite = 1'b1;
-                memtoreg = 1'b0;
+            //======================================================================
+            // JAL：无条件跳转并链接
+            // 功能：跳转到PC+imm，并将PC+4保存到rd（返回地址）
+            // 控制信号：
+            //   Jump=1: 跳转指令标志
+            //   RegWrite=1: 保存返回地址到rd
+            //======================================================================
+            7'b1101111: begin // JAL (Jump and Link)
+                Jump     = 1'b1;     // JAL指令标志
+                ALUSrc   = 1'b0;     // 不需要立即数参与ALU
+                ALUOp    = 2'b00;    // ADD操作（计算返回地址）
+                RegWrite = 1'b1;     // 写回返回地址(PC+4)
+                memtoreg = 1'b0;     // 写回ALU结果(PC+4)
             end
 
-            7'b1100111: begin // JALR
-                Jump_r   = 1'b1;
-                ALUSrc   = 1'b1;
-                ALUOp    = 2'b00;
-                RegWrite = 1'b1;
-                memtoreg = 1'b0;
+            //======================================================================
+            // JALR：寄存器间接跳转并链接
+            // 功能：跳转到(rs1+imm)&~1，并将PC+4保存到rd
+            // 控制信号：
+            //   Jump_r=1: JALR指令标志
+            //   ALUSrc=1: 目标地址 = rs1 + imm
+            //   RegWrite=1: 保存返回地址到rd
+            //======================================================================
+            7'b1100111: begin // JALR (Jump and Link Register)
+                Jump_r   = 1'b1;     // JALR指令标志
+                ALUSrc   = 1'b1;     // 目标地址计算需要立即数
+                ALUOp    = 2'b00;    // ADD操作
+                RegWrite = 1'b1;     // 写回返回地址
+                memtoreg = 1'b0;     // 写回ALU结果(PC+4)
             end
 
-            7'b0010111: begin // AUIPC
-                ALUSrc   = 1'b1;
-                ALUOp    = 2'b11;
-                RegWrite = 1'b1;
-                memtoreg = 1'b0;
-                AUIPC    = 1'b1;
+            //======================================================================
+            // AUIPC：PC + 高位立即数
+            // 功能：将PC + 高20位立即数的结果保存到rd
+            // 控制信号：
+            //   ALUSrc=1: 使用立即数
+            //   AUIPC=1: 特殊标志，ALU的A输入为PC而不是rs1
+            //======================================================================
+            7'b0010111: begin // AUIPC (Add Upper Immediate to PC)
+                ALUSrc   = 1'b1;     // 使用立即数
+                ALUOp    = 2'b11;    // 特殊操作码（A输入为PC）
+                RegWrite = 1'b1;     // 写回rd
+                memtoreg = 1'b0;     // 写回ALU结果
+                AUIPC    = 1'b1;     // AUIPC特殊标志
+            end
+
+            //======================================================================
+            // 其他opcode：保持默认值
+            //======================================================================
+            default: begin
+                // 所有控制信号保持默认的"不执行"状态
             end
         endcase
     end
 
-//-----------------------------------------------------
-// Register File 
-//-----------------------------------------------------  
-reg [31:0] regs [0:31];
 
-// Combinational read with write-through bypass
-assign rs1_val = (rs1 == 5'd0) ? 32'd0 :
-                 ((reg_write && rd_wb == rs1 && rd_wb != 5'd0) ? wd : regs[rs1]);
+    //==========================================================================
+    // 第三部分：寄存器文件
+    // RISC-V有32个通用寄存器(x0-x31)
+    // x0是硬连线到0的特殊寄存器，其他寄存器可正常读写
+    //==========================================================================
 
-assign rs2_val = (rs2 == 5'd0) ? 32'd0 :
-                 ((reg_write && rd_wb == rs2 && rd_wb != 5'd0) ? wd : regs[rs2]);
+    // 32个32位通用寄存器
+    reg [31:0] regs [0:31];
 
-// Synchronous write
-always @(posedge clk) begin
-    if (reg_write && rd_wb != 5'd0) begin
-        regs[rd_wb] <= wd;
-        $display("%0t | x%0d <= %h", $time, rd_wb, wd);
+    //==========================================================================
+    // 寄存器读取（组合逻辑）
+    // 为了支持写回阶段的数据可用性，采用"写穿透"技术
+    // 即当当前周期要写入的寄存器正好是读取的寄存器时，
+    // 直接使用写入的数据而不是寄存器中的旧值
+    //==========================================================================
+
+    // rs1读取逻辑
+    assign rs1_val = (rs1 == 5'd0) ? 32'd0 :                      // x0总是0
+                     ((reg_write && rd_wb == rs1 && rd_wb != 5'd0) ? wd : regs[rs1]);
+                     // 如果当前正在写入rs1，直接使用写入数据
+
+    // rs2读取逻辑（与rs1类似）
+    assign rs2_val = (rs2 == 5'd0) ? 32'd0 :
+                     ((reg_write && rd_wb == rs2 && rd_wb != 5'd0) ? wd : regs[rs2]);
+
+    //==========================================================================
+    // 寄存器写入（同步逻辑）
+    // 在时钟上升沿执行写入操作
+    //==========================================================================
+
+    always @(posedge clk) begin
+        if (reg_write && rd_wb != 5'd0) begin  // x0寄存器不可写
+            regs[rd_wb] <= wd;                 // 写入数据
+            $display("%0t | x%0d <= %h", $time, rd_wb, wd);  // 调试输出
+        end
     end
-end
 
-// Initialization
-integer i;
-initial begin
-    for (i = 0; i < 32; i = i + 1) begin
-        regs[i] = 32'b0;
-    end 
-     regs[2] = 32'd3; 
-     regs[11] = 32'd0;
-     regs[3] = 32'd5;
-     //regs[2] = 32'd20;
-    // regs[5] = 32'd31; 
-    // regs[6] = 32'd5; 
-end
+    //==========================================================================
+    // 寄存器文件初始化（仿真用）
+    // 设置一些寄存器的初始值，便于测试
+    //==========================================================================
 
-// Debug probe
-always @(posedge clk) begin
-    #100
-    $strobe("x1 = %d, x2 = %d, x9 = %d", regs[1], regs[2], regs[9]);
-end
-  
+    integer i;
+    initial begin
+        // 初始化所有寄存器为0
+        for (i = 0; i < 32; i = i + 1) begin
+            regs[i] = 32'b0;
+        end
+
+        // 设置特定寄存器的初始值（用于测试特定场景）
+        regs[2] = 32'd3;   // x2 = 3 (栈指针测试值)
+        regs[11] = 32'd0;  // x11 = 0
+        regs[3] = 32'd5;   // x3 = 5
+
+        // 以下注释掉的值可用于其他测试
+        // regs[2] = 32'd20;
+        // regs[5] = 32'd31;
+        // regs[6] = 32'd5;
+    end
+
+    //==========================================================================
+    // 调试输出
+    // 持续监控关键寄存器的值
+    //==========================================================================
+
+    always @(posedge clk) begin
+        #100  // 延迟输出，避免与其他调试信息混在一起
+        $strobe("x1 = %d, x2 = %d, x9 = %d", regs[1], regs[2], regs[9]);
+    end
+
 
 
 endmodule

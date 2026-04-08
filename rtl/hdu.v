@@ -1,19 +1,69 @@
+//============================================================================
+// 文件名: hdu.v
+// 功能描述: 冒险检测单元（Hazard Detection Unit）
+//
+// 冒险检测单元专门处理"加载-使用"数据冒险（Load-Use Hazard）。
+//
+// 什么是加载-使用冒险？
+// 当一条加载指令(LW)紧跟一条使用该加载结果的指令时：
+//   LW x1, 0(x2)     # 加载数据到x1
+//   ADD x3, x1, x4   # 立即使用x1
+//
+// 由于LW指令的数据在MEM阶段才能获得，而ADD指令在EX阶段就需要x1，
+// 数据转发无法解决这个问题（因为数据还没准备好），
+// 必须暂停流水线一个周期，等待数据准备好。
+//
+// 作者: vlsienthusiast00x
+// 适用对象: RISC-V CPU 初学者
+//============================================================================
+
 module hazard_detection_unit (
-    input wire [4:0] ID_rs1, // Source register 1 of ID stage
-    input wire [4:0] ID_rs2, // Source register 2 of ID stage
-    input wire [4:0] EX_rd,  // Destination register of EX stage
-    input wire       EX_memRead,
-    output reg       stall
+    //--- 输入：ID阶段的源寄存器编号 ---
+    // 这些是当前在ID阶段（即将进入EX）的指令的源寄存器
+    input wire [4:0] ID_rs1,         // ID阶段指令的rs1编号
+    input wire [4:0] ID_rs2,         // ID阶段指令的rs2编号
+
+    //--- 输入：EX阶段的信息 ---
+    // 检查EX阶段是否是加载指令，以及目标寄存器
+    input wire [4:0] EX_rd,          // EX阶段指令的目标寄存器编号
+    input wire       EX_memRead,     // EX阶段是否是内存读取指令(LW)
+
+    //--- 输出：暂停信号 ---
+    output reg       stall           // 流水线暂停信号
 );
 
-always @(*) begin
-    if (EX_memRead &&
-       ((EX_rd == ID_rs1) || (EX_rd == ID_rs2)) &&
-       (EX_rd != 0)) begin
-        stall = 1;
-    end else begin
-        stall = 0;
+    //==========================================================================
+    // 冒险检测逻辑
+    //
+    // 暂停条件：
+    //   1. EX阶段是加载指令(EX_memRead=1)
+    //   2. EX阶段的目标寄存器不是x0(EX_rd≠0)
+    //   3. EX阶段的目标寄存器与ID阶段的源寄存器匹配
+    //
+    // 为什么需要暂停？
+    // 加载指令的数据在MEM阶段结束时才能获得，
+    // 但下一条指令在EX阶段就需要这个数据。
+    // 转发无法解决，因为转发发生在EX阶段开始时，而此时数据还没准备好。
+    //
+    // 暂停的效果：
+    //   - IF/ID寄存器保持不变（取指暂停）
+    //   - ID/EX寄存器插入NOP（气泡）
+    //   - EX阶段的指令继续执行（加载指令继续进入MEM）
+    //
+    // 一个周期后：
+    //   - 加载指令进入MEM阶段，数据准备好
+    //   - 下一条指令从ID进入EX，此时可以通过转发获取数据
+    //==========================================================================
+
+    always @(*) begin
+        // 检测条件
+        if (EX_memRead &&                                // EX阶段是加载指令
+           ((EX_rd == ID_rs1) || (EX_rd == ID_rs2)) &&  // 目标寄存器匹配源寄存器
+           (EX_rd != 0)) begin                           // 目标不是x0（x0冲突无需暂停）
+            stall = 1;  // 需要暂停流水线
+        end else begin
+            stall = 0;  // 无冒险，正常执行
+        end
     end
-end
 
 endmodule

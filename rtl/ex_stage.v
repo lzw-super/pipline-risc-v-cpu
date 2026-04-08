@@ -1,129 +1,321 @@
+//============================================================================
+// 文件名: ex_stage.v
+// 功能描述: RISC-V 流水线 CPU 的执行阶段(EX Stage)
+//
+// 执行阶段是流水线的第三阶段，主要功能包括：
+//   1. 根据控制信号执行ALU运算（算术、逻辑、比较）
+//   2. 执行乘除法运算（RV32M扩展）
+//   3. 生成ALU控制信号
+//   4. 处理跳转指令的返回地址计算
+//
+// ALU支持的运算：
+//   - 算术：ADD, SUB
+//   - 逻辑：AND, OR, XOR
+//   - 移位：SLL, SRL, SRA
+//   - 比较：SLT, SLTU
+//   - 乘除：MUL, DIV, DIVU, REM, REMU
+//
+// 作者: vlsienthusiast00x
+// 适用对象: RISC-V CPU 初学者
+//============================================================================
+
 module ex_stage (
-    input wire  [1:0] ALUOp,
-    input wire  [2:0] funct3,
-    input wire  [6:0] funct7,
-    input wire  [31:0] A,
-    input wire  [31:0] B,
-    input wire  [31:0] pc_ID_EX,
-    input wire         jump,
-    input wire         jump_r,
-    output reg  [3:0] ALUControl,
-    output reg  [31:0] Result,
-    output reg         zero
+    //--- 输入控制信号 ---
+    input wire  [1:0] ALUOp,      // ALU操作类型（来自ID阶段控制单元）
+    input wire  [2:0] funct3,     // 功能码3位（来自指令字段）
+    input wire  [6:0] funct7,     // 功能码7位（来自指令字段，用于R型）
+
+    //--- ALU操作数 ---
+    input wire  [31:0] A,         // 操作数A（来自rs1或转发）
+    input wire  [31:0] B,         // 操作数B（来自rs2、立即数或转发）
+    input wire  [31:0] pc_ID_EX,  // PC值（用于JAL/JALR返回地址计算）
+
+    //--- 跳转控制 ---
+    input wire         jump,      // JAL指令标志
+    input wire         jump_r,    // JALR指令标志
+
+    //--- 输出信号 ---
+    output reg  [3:0] ALUControl, // ALU控制信号（决定具体运算）
+    output reg  [31:0] Result,    // ALU运算结果
+    output reg         zero       // 零标志位（结果是否为0）
 );
 
-always @(*) begin
-    case (ALUOp)
-    
-        2'b00: ALUControl = 4'b0010; // ADD for lw/sw/addi
-        2'b01: ALUControl = 4'b0110; // SUB for branches (e.g., beq)
+    //==========================================================================
+    // ALU控制信号生成
+    // 根据ALUOp、funct3、funct7生成具体的ALU控制信号
+    //
+    // ALUOp编码含义：
+    //   00 - 立即数/加载/存储：默认ADD（地址计算或立即数加法）
+    //   01 - 分支：SUB（用于比较）
+    //   10 - R型：由funct3和funct7决定具体操作
+    //   11 - AUIPC/LUI：ADD（PC/0 + 立即数）
+    //==========================================================================
 
-        2'b10: begin // R-type
-            case (funct3)
-                3'b000: begin
-                    if (funct7 == 7'b0100000)
-                        ALUControl = 4'b0110; // SUB
-                    else if (funct7 == 7'b0000001)
-                        ALUControl = 4'b1010; // MUL
-                    else
-                        ALUControl = 4'b0010; // ADD
-                end
-                3'b100: begin
-                    if (funct7 == 7'b0000001)
-                        ALUControl = 4'b1011; // DIV
-                    else
-                        ALUControl = 4'b0011; // XOR
-                end
-                3'b101: begin
-                    if (funct7 == 7'b0000001)
-                        ALUControl = 4'b1100; // DIVU
-                    else if (funct7 == 7'b0100000)
-                        ALUControl = 4'b0101; // SRA
-                    else
-                        ALUControl = 4'b1001; // SRL
-                end
-                3'b110: begin
-                    if (funct7 == 7'b0000001)
-                        ALUControl = 4'b1101; // REM
-                    else
-                        ALUControl = 4'b0001; // OR
-                end
-                3'b111: begin
-                    if (funct7 == 7'b0000001)
-                        ALUControl = 4'b1110; // REMU
-                    else
-                        ALUControl = 4'b0000; // AND
-                end
-                3'b010: ALUControl = 4'b0111; // SLT
-                3'b001: ALUControl = 4'b1000; // SLL
-                3'b011: ALUControl = 4'b0100; // SLTU
-                default: ALUControl = 4'b1111; // Invalid
-            endcase
-        end
+    always @(*) begin
+        case (ALUOp)
 
-        2'b11: ALUControl = 4'b0010; // LUI and AUIPC
+            //======================================================================
+            // ALUOp = 00：立即数操作、加载、存储
+            // 这些指令需要计算地址或执行简单加法
+            //   ADDI: rs1 + imm → 需要ADD
+            //   LW/SW: rs1 + imm（地址）→ 需要ADD
+            //======================================================================
+            2'b00: ALUControl = 4'b0010; // ADD
 
-        default: ALUControl = 4'b1111; // Unknown
-    endcase
+            //======================================================================
+            // ALUOp = 01：分支指令
+            // 分支指令需要比较两个寄存器是否相等
+            // 使用SUB运算，如果结果为0则两个值相等（用于BEQ）
+            // 实际分支判断在core.v中进行，这里只提供比较基础
+            //======================================================================
+            2'b01: ALUControl = 4'b0110; // SUB
 
-  //$display("ALUControl: ALUOp=%b, funct3=%b, funct7=%b => ALUControl=%b", ALUOp, funct3, funct7, ALUControl);     
+            //======================================================================
+            // ALUOp = 10：R型指令
+            // 根据funct3和funct7确定具体的ALU操作
+            // RISC-V R型指令的funct3/funct7编码：
+            //   ADD:  funct3=000, funct7=0000000
+            //   SUB:  funct3=000, funct7=0100000
+            //   AND:  funct3=111, funct7=0000000
+            //   OR:   funct3=110, funct7=0000000
+            //   XOR:  funct3=100, funct7=0000000
+            //   SLL:  funct3=001, funct7=0000000
+            //   SRL:  funct3=101, funct7=0000000
+            //   SRA:  funct3=101, funct7=0100000
+            //   SLT:  funct3=010, funct7=0000000
+            //   SLTU: funct3=011, funct7=0000000
+            //   MUL:  funct3=000, funct7=0000001
+            //   DIV:  funct3=100, funct7=0000001
+            //   DIVU: funct3=101, funct7=0000001
+            //   REM:  funct3=110, funct7=0000001
+            //   REMU: funct3=111, funct7=0000001
+            //======================================================================
+            2'b10: begin // R-type
+                case (funct3)
+                    //--------------------------------------------------------------
+                    // funct3 = 000: ADD, SUB, MUL
+                    //--------------------------------------------------------------
+                    3'b000: begin
+                        if (funct7 == 7'b0100000)
+                            ALUControl = 4'b0110; // SUB
+                        else if (funct7 == 7'b0000001)
+                            ALUControl = 4'b1010; // MUL (RV32M)
+                        else
+                            ALUControl = 4'b0010; // ADD
+                    end
 
-    
-end
+                    //--------------------------------------------------------------
+                    // funct3 = 100: XOR, DIV
+                    //--------------------------------------------------------------
+                    3'b100: begin
+                        if (funct7 == 7'b0000001)
+                            ALUControl = 4'b1011; // DIV (有符号除法)
+                        else
+                            ALUControl = 4'b0011; // XOR
+                    end
 
-    // Signed and Unsigned numbers logic
+                    //--------------------------------------------------------------
+                    // funct3 = 101: SRL, SRA, DIVU
+                    //--------------------------------------------------------------
+                    3'b101: begin
+                        if (funct7 == 7'b0000001)
+                            ALUControl = 4'b1100; // DIVU (无符号除法)
+                        else if (funct7 == 7'b0100000)
+                            ALUControl = 4'b0101; // SRA (算术右移)
+                        else
+                            ALUControl = 4'b1001; // SRL (逻辑右移)
+                    end
+
+                    //--------------------------------------------------------------
+                    // funct3 = 110: OR, REM
+                    //--------------------------------------------------------------
+                    3'b110: begin
+                        if (funct7 == 7'b0000001)
+                            ALUControl = 4'b1101; // REM (有符号余数)
+                        else
+                            ALUControl = 4'b0001; // OR
+                    end
+
+                    //--------------------------------------------------------------
+                    // funct3 = 111: AND, REMU
+                    //--------------------------------------------------------------
+                    3'b111: begin
+                        if (funct7 == 7'b0000001)
+                            ALUControl = 4'b1110; // REMU (无符号余数)
+                        else
+                            ALUControl = 4'b0000; // AND
+                    end
+
+                    //--------------------------------------------------------------
+                    // funct3 = 010: SLT (有符号小于比较)
+                    //--------------------------------------------------------------
+                    3'b010: ALUControl = 4'b0111; // SLT
+
+                    //--------------------------------------------------------------
+                    // funct3 = 001: SLL (左移)
+                    //--------------------------------------------------------------
+                    3'b001: ALUControl = 4'b1000; // SLL
+
+                    //--------------------------------------------------------------
+                    // funct3 = 011: SLTU (无符号小于比较)
+                    //--------------------------------------------------------------
+                    3'b011: ALUControl = 4'b0100; // SLTU
+
+                    //--------------------------------------------------------------
+                    // 默认：无效的funct3
+                    //--------------------------------------------------------------
+                    default: ALUControl = 4'b1111; // Invalid
+                endcase
+            end
+
+            //======================================================================
+            // ALUOp = 11：AUIPC, LUI
+            // AUIPC: PC + 立即数（A输入为PC）
+            // LUI: 立即数（A输入为0，B输入为立即数）
+            //======================================================================
+            2'b11: ALUControl = 4'b0010; // ADD
+
+            //======================================================================
+            // 默认：无效的ALUOp
+            //======================================================================
+            default: ALUControl = 4'b1111; // Unknown
+        endcase
+    end
+
+
+    //==========================================================================
+    // 乘除法辅助逻辑
+    // RISC-V的M扩展支持有符号和无符号的乘除法
+    // 实现方法：先计算绝对值，再根据符号调整结果
+    //==========================================================================
+
+    // 有符号数声明（用于有符号比较和移位）
     wire signed [31:0] A_signed = $signed(A);
     wire signed [31:0] B_signed = $signed(B);
 
+    // 绝对值计算
+    // 如果数值为负，取反加一得到绝对值
     wire [31:0] abs_A = A_signed[31] ? (~A_signed + 1) : A_signed;
     wire [31:0] abs_B = B_signed[31] ? (~B_signed + 1) : B_signed;
 
+    // 无符号乘除（基于绝对值）
     wire [31:0] unsigned_mul = abs_A * abs_B;
-    wire [31:0] unsigned_div = (abs_B != 0) ? abs_A / abs_B : 32'hFFFFFFFF;
-    wire [31:0] unsigned_rem = (abs_B != 0) ? abs_A % abs_B : abs_A;
+    wire [31:0] unsigned_div = (abs_B != 0) ? abs_A / abs_B : 32'hFFFFFFFF;  // 除0返回全1
+    wire [31:0] unsigned_rem = (abs_B != 0) ? abs_A % abs_B : abs_A;         // 除0返回被除数
 
-    wire mul_sign = A_signed[31] ^ B_signed[31];
+    // 符号判断
+    // 乘法结果符号：两个操作数符号异或
+    // 除法结果符号：同上（注意：余数符号与被除数相同）
+    wire mul_sign = A_signed[31] ^ B_signed[31];  // 结果为负如果符号不同
     wire div_sign = A_signed[31] ^ B_signed[31];
 
+    // 有符号结果调整
+    // 如果结果应为负，对无符号结果取反加一
     wire [31:0] signed_mul = mul_sign ? (~unsigned_mul + 1) : unsigned_mul;
     wire [31:0] signed_div = div_sign ? (~unsigned_div + 1) : unsigned_div;
+    // 注意：余数的符号与被除数相同，不是与除法结果相同
     wire [31:0] signed_rem = A_signed[31] ? (~unsigned_rem + 1) : unsigned_rem;
-    
-//-----------------------------------------------------
-// Arithmetic Logic Unit
-//----------------------------------------------------- 
+
+
+    //==========================================================================
+    // ALU运算执行
+    // 根据ALUControl执行具体的运算
+    //==========================================================================
 
     always @(*) begin
+        //----------------------------------------------------------------------
+        // 跳转指令的特殊处理
+        // JAL和JALR需要计算返回地址(PC+4)并保存到rd
+        // 这个值需要在EX阶段计算出来，传递到WB阶段写回
+        //----------------------------------------------------------------------
         if (jump || jump_r) begin
-            Result = pc_ID_EX + 4;
+            Result = pc_ID_EX + 4;  // 返回地址 = PC + 4
         end else begin
+            //--------------------------------------------------------------
+            // 根据ALUControl执行运算
+            //--------------------------------------------------------------
             case (ALUControl)
-              4'b0000: Result = A & B;                           // AND
-              4'b0001: Result = A | B;                           // OR
-              4'b0010: Result = A + B;                           // ADD
-              4'b0110: Result = A - B;                           // SUB
-              4'b0011: Result = A ^ B;                           // XOR
-              4'b1000: Result = A << B[4:0];                     // SLL
-              4'b1001: Result = A >> B[4:0];                     // SRL
-              4'b0101: Result = A >>> B[4:0];                    // SRA
-              4'b0111: Result = (A_signed < B_signed) ? 32'b1 : 32'b0; // SLT
-              4'b0100: Result = (A < B) ? 32'b1 : 32'b0;         // SLTU
 
-            // Signed MUL/DIV/REM
-              4'b1010: Result = signed_mul;                      // MUL
-              4'b1011: Result = (B == 0) ? 32'hFFFFFFFF : signed_div; // DIV
-              4'b1101: Result = (B == 0) ? A : signed_rem;       // REM
+                //----------------------------------------------------------
+                // 基本算术逻辑运算
+                //----------------------------------------------------------
 
-            // Unsigned DIV/REM
-              4'b1100: Result = (B == 0) ? 32'hFFFFFFFF : A / B; // DIVU
-              4'b1110: Result = (B == 0) ? A : A % B;            // REMU
+                4'b0000: Result = A & B;                           // AND
+                // 位与运算：每位独立进行，用于位屏蔽
 
-              default: Result = 32'b0;                           // Invalid
+                4'b0001: Result = A | B;                           // OR
+                // 位或运算：用于位设置
+
+                4'b0010: Result = A + B;                           // ADD
+                // 加法：最常用的运算，用于地址计算和算术运算
+
+                4'b0110: Result = A - B;                           // SUB
+                // 减法：用于算术运算和比较
+
+                4'b0011: Result = A ^ B;                           // XOR
+                // 异或：用于位翻转和比较
+
+                //----------------------------------------------------------
+                // 移位运算
+                // 移位量由B[4:0]指定（0-31位）
+                //----------------------------------------------------------
+
+                4'b1000: Result = A << B[4:0];                     // SLL
+                // 逻辑左移：高位补零，用于乘以2的幂
+
+                4'b1001: Result = A >> B[4:0];                     // SRL
+                // 逻辑右移：低位补零，用于无符号除以2的幂
+
+                4'b0101: Result = A >>> B[4:0];                    // SRA
+                // 算术右移：高位补符号位，用于有符号除以2的幂
+                // >>>是Verilog的算术右移操作符
+
+                //----------------------------------------------------------
+                // 比较运算
+                //----------------------------------------------------------
+
+                4'b0111: Result = (A_signed < B_signed) ? 32'b1 : 32'b0; // SLT
+                // 有符号小于比较：如果A<B(有符号)，返回1，否则返回0
+
+                4'b0100: Result = (A < B) ? 32'b1 : 32'b0;         // SLTU
+                // 无符号小于比较：如果A<B(无符号)，返回1，否则返回0
+
+                //----------------------------------------------------------
+                // RV32M扩展：乘除法运算
+                //----------------------------------------------------------
+
+                4'b1010: Result = signed_mul;                      // MUL
+                // 有符号乘法：返回低32位结果
+
+                4'b1011: Result = (B == 0) ? 32'hFFFFFFFF : signed_div; // DIV
+                // 有符号除法：
+                //   正常：返回A/B的有符号结果
+                //   除0：返回FFFFFFFF（全1，表示错误）
+
+                4'b1101: Result = (B == 0) ? A : signed_rem;       // REM
+                // 有符号余数：
+                //   正常：返回A%B的有符号余数
+                //   除0：返回A（被除数）
+
+                4'b1100: Result = (B == 0) ? 32'hFFFFFFFF : A / B; // DIVU
+                // 无符号除法：
+
+                4'b1110: Result = (B == 0) ? A : A % B;            // REMU
+                // 无符号余数：
+
+                //----------------------------------------------------------
+                // 默认：无效操作
+                //----------------------------------------------------------
+                default: Result = 32'b0;                           // Invalid
             endcase
         end
 
-        zero = (Result == 32'b0);    
-    
+        //----------------------------------------------------------------------
+        // 零标志位生成
+        // 用于分支指令的条件判断（BEQ需要判断相等）
+        //----------------------------------------------------------------------
+        zero = (Result == 32'b0);
+
     end
 
 endmodule
