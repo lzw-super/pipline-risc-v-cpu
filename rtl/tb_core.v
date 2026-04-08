@@ -1,19 +1,8 @@
 //============================================================================
 // 文件名: tb_core.v
-// 功能描述: CPU核心测试台（Testbench）- VCS+Verdi 版本
+// 功能描述: CPU核心测试台（Testbench）
 //
-// 本测试台专为 VCS + Verdi 联合仿真设计，功能包括：
-//   1. 生成 FSDB 波形文件供 Verdi 查看
-//   2. 监控关键寄存器和流水线状态
-//   3. 自动检测仿真结束条件
-//   4. 提供详细的仿真日志输出
-//
-// 使用方法：
-//   1. 编译：vcs -full64 -fsdb -debug_access+all +v2k -sverilog \
-//            -kdb -lca -timescale=1ns/1ps \
-//            +incdir+rtl -f rtl/file.f -top tb_core
-//   2. 运行：./simv
-//   3. 查看波形：verdi -sv -f rtl/file.f -ssf tb_core.fsdb
+// 本测试台使用 VPD 格式波形（VCS 原生格式）
 //
 // 作者: vlsienthusiast00x
 // 适用对象: RISC-V CPU 初学者
@@ -28,7 +17,6 @@ module tb_core;
     // 仿真时间参数
     parameter CLOCK_PERIOD = 10;      // 时钟周期 (ns)，对应 100MHz
     parameter MAX_CYCLES   = 10000;   // 最大仿真周期数（防止死循环）
-    parameter HALT_ADDR    = 32'h10;  // 停止地址（跳转到此处表示程序结束）
 
     //==========================================================================
     // 测试台信号
@@ -36,7 +24,6 @@ module tb_core;
 
     reg  clk;               // 时钟信号
     reg  rst;               // 复位信号
-    wire [31:0] x5_debug;   // 调试信号
 
     //--- 仿真控制信号 ---
     integer cycle_count;    // 周期计数器
@@ -50,7 +37,6 @@ module tb_core;
     core uut (
         .clk(clk),
         .rst(rst)
-        // .x5_debug(x5_debug)  // 如果 core.v 中有此端口，取消注释
     );
 
     //==========================================================================
@@ -68,12 +54,11 @@ module tb_core;
 
     initial begin
         //--- 复位阶段 ---
-        rst = 1;                     // 复位有效
+        rst = 1;
         cycle_count = 0;
         simulation_done = 0;
         halt_detected = 0;
 
-        // 等待几个周期确保复位稳定
         repeat(3) @(posedge clk);
 
         //--- 释放复位 ---
@@ -82,25 +67,18 @@ module tb_core;
         $display("[%0t] Reset released, simulation starts", $time);
         $display("========================================");
 
-        //--- 波形文件生成 ---
-        // FSDB 文件生成（Verdi 专用）
-        $fsdbDumpfile("tb_core.fsdb");              // 指定波形文件名
-        $fsdbDumpvars(0, tb_core);                   // dump 所有信号
-        // $fsdbDumpvars(1, tb_core.uut);             // 只 dump CPU 内部（层级1）
-        // $fsdbDumpvars(2, tb_core.uut.if_stage_inst); // 只 dump IF 阶段
-
-        //--- 启用 SVA (SystemVerilog Assertions) dump ---
-        $fsdbDumpSVA;
+        //--- VPD 波形文件生成 ---
+        $vcdplusfile("wave.vpd");
+        $vcdpluson(0, tb_core);
+        $vcdplusmemon;
 
         //--- 运行监控 ---
-        // 等待仿真结束或超时
         wait(simulation_done || halt_detected || cycle_count >= MAX_CYCLES);
 
         //--- 结束仿真 ---
         if (halt_detected) begin
             $display("========================================");
-            $display("[%0t] HALT instruction detected at cycle %0d", $time, cycle_count);
-            $display("Simulation completed successfully!");
+            $display("[%0t] HALT at cycle %0d", $time, cycle_count);
             $display("========================================");
         end else if (simulation_done) begin
             $display("========================================");
@@ -108,13 +86,12 @@ module tb_core;
             $display("========================================");
         end else begin
             $display("========================================");
-            $display("[%0t] TIMEOUT reached at cycle %0d", $time, cycle_count);
-            $display("Simulation stopped due to timeout!");
+            $display("[%0t] TIMEOUT at cycle %0d", $time, cycle_count);
             $display("========================================");
         end
 
-        $fsdbFlush;      // 刷新波形文件
-        $finish;         // 结束仿真
+        $vcdplusclose;
+        $finish;
     end
 
     //==========================================================================

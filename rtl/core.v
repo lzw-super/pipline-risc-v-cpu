@@ -37,7 +37,6 @@ module core (
 
     //--- 分支和跳转相关信号 ---
     wire branch;           // ID阶段识别的分支指令标志
-    wire [31:0] ram_out;   // 指令内存输出（用于压缩指令检测）
 
     //--- 指令译码字段 ---
     wire [6:0] opcode;     // 操作码，决定指令类型（R/I/S/B/U/J型）
@@ -92,6 +91,19 @@ module core (
     wire [31:0] predicted_target; // BTB预测的分支目标地址
     wire predict_taken;    // BHT预测的跳转标志
 
+    //--- 前置声明（用于解决forward reference问题）---
+    reg branch_taken_EX;   // 分支实际跳转标志
+    reg jump_EX;           // JAL指令标志
+    reg jump_r_EX;         // JALR指令标志
+    wire [31:0] alu_A;     // ALU操作数A
+    wire [31:0] alu_B_pre; // ALU操作数B预处理值
+    wire [1:0] forwardA;   // 转发控制A
+    wire [1:0] forwardB;   // 转发控制B
+    reg [31:0] alu_result_MEM; // MEM阶段ALU结果
+    wire [31:0] write_data_core; // 写回数据
+    reg [31:0] imm_EX;     // EX阶段立即数
+    reg [31:0] pc_ID_EX;   // EX阶段PC值
+
 
     //==========================================================================
     // IF/ID 流水线寄存器
@@ -99,10 +111,6 @@ module core (
     //==========================================================================
 
     reg [31:0] instr_ID;   // ID阶段的指令（32位，可能是扩展后的压缩指令）
-
-    // 流水线刷新条件：分支实际跳转、JAL跳转、或JALR跳转时需要刷新
-    // 刷新会清除IF/ID和ID/EX寄存器，避免错误指令继续执行
-    assign flush = branch_taken_EX || jump_EX || jump_r_EX;
 
     reg [31:0] pc_ID;      // ID阶段的PC值（用于计算跳转目标地址）
 
@@ -189,13 +197,10 @@ module core (
     reg [6:0]  funct7_EX;      // 功能码7位
     reg [4:0] rs1_idx_EX;      // rs1寄存器编号（用于转发判断）
     reg [4:0] rs2_idx_EX;      // rs2寄存器编号（用于转发判断）
-    reg [31:0] pc_ID_EX;       // PC值（用于AUIPC和跳转目标计算）
+    // pc_ID_EX, imm_EX, jump_EX, jump_r_EX 已在前置声明中定义
     reg [2:0] branch_type_EX;  // 分支类型
     reg        branch_EX;      // 分支指令标志
     reg [1:0]  aluop_EX;       // ALU操作类型
-    reg [31:0] imm_EX;         // 立即数
-    reg jump_EX;               // JAL指令标志
-    reg jump_r_EX;             // JALR指令标志
     reg is_auipc_EX;           // AUIPC指令标志
     reg is_lui_EX;             // LUI指令标志
     reg jump_taken_EX;         // 跳转已执行标志
@@ -237,7 +242,7 @@ module core (
     //    - forwardA=10: 从EX/MEM阶段转发（最新结果）
     //    - forwardA=01: 从MEM/WB阶段转发
     //    - forwardA=00: 使用ID阶段读取的寄存器值
-    wire [31:0] alu_A =
+    assign alu_A =
         is_auipc_EX ? pc_ID_EX :
         is_lui_EX   ? 32'd0 :
         (forwardA == 2'b10) ? alu_result_MEM :      // 转发来自EX/MEM
@@ -246,7 +251,7 @@ module core (
 
     // ALU第二个操作数B的预处理（用于分支比较）
     // 分支指令需要比较两个寄存器的原始值，不考虑立即数
-    wire [31:0] alu_B_pre =
+    assign alu_B_pre =
         (forwardB == 2'b10) ? alu_result_MEM :
         (forwardB == 2'b01) ? write_data_core :
                               rs2_val_EX;
@@ -347,8 +352,7 @@ module core (
     // 在EX阶段根据branch_type判断分支是否应该跳转
     //==========================================================================
 
-    reg branch_taken_EX;    // 分支实际跳转标志
-
+    // branch_taken_EX 已在前置声明中定义
     always @* begin
       branch_taken_EX = 1'b0;  // 默认不跳转
 
@@ -367,6 +371,13 @@ module core (
       end
     end
 
+    //==========================================================================
+    // 流水线刷新信号赋值
+    // 刷新条件：分支实际跳转、JAL跳转、或JALR跳转时需要刷新
+    // 刷新会清除IF/ID和ID/EX寄存器，避免错误指令继续执行
+    //==========================================================================
+    assign flush = branch_taken_EX || jump_EX || jump_r_EX;
+
 
     //==========================================================================
     // EX/MEM 流水线寄存器
@@ -379,7 +390,7 @@ module core (
     reg        memread_MEM;     // 内存读使能
     reg        memwrite_MEM;    // 内存写使能
     reg        regwrite_MEM;    // 寄存器写使能
-    reg [31:0] alu_result_MEM;  // MEM阶段的ALU结果（用于转发和内存地址）
+    // alu_result_MEM 已在前置声明中定义
 
 
     //==========================================================================
@@ -481,7 +492,7 @@ module core (
     // 写回数据的最终选择
     // memtoreg_WB=1时使用内存数据（加载指令）
     // memtoreg_WB=0时使用ALU结果（大多数指令）
-    wire [31:0] write_data_core = (memtoreg_WB ? mem_data_WB : alu_result_WB);
+    assign write_data_core = (memtoreg_WB ? mem_data_WB : alu_result_WB);
 
 
 
@@ -494,7 +505,7 @@ module core (
     // 功能: 检测数据冒险，生成转发控制信号
     // 输入: EX阶段的源寄存器编号，MEM和WB阶段的目标寄存器编号和写使能
     // 输出: forwardA和forwardB，控制ALU操作数的来源
-    wire [1:0] forwardA, forwardB;
+    // forwardA, forwardB 已在前置声明中定义
 
     forwarding_unit fwd (
       .EX_rs1(rs1_idx_EX),        // EX阶段的rs1编号

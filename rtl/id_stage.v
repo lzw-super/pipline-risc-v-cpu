@@ -153,7 +153,7 @@ module id_stage (
                 // imm[10:5] = instr[30:25]   - 第10-5位
                 // imm[4:1]  = instr[11:8]    - 第4-1位
                 // imm[0]    = 0              - 总是0（地址对齐）
-                imm_r    = {{19{instr[31]}, // 符号扩展到32位
+                imm_r    = {{19{instr[31]}}, // 符号扩展到32位
                             instr[31],       // imm[12]
                             instr[7],        // imm[11]
                             instr[30:25],    // imm[10:5]
@@ -187,7 +187,7 @@ module id_stage (
                 // imm[11]   = instr[20]     - 第11位
                 // imm[10:1] = instr[30:21]  - 第10-1位
                 // imm[0]    = 0             - 总是0（地址对齐）
-                imm_r  = {{11{instr[31]},  // 符号扩展到32位
+                imm_r  = {{11{instr[31]}},  // 符号扩展到32位
                           instr[31],        // imm[20]
                           instr[19:12],     // imm[19:12]
                           instr[20],        // imm[11]

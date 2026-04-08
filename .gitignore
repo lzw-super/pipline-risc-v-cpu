@@ -1,0 +1,57 @@
+# ==============================
+# RISC-V Pipeline CPU .gitignore
+# ==============================
+
+# VCS 编译产物
+simv
+simv.daidir/
+csrc/
+vc_hdrs.h
+ucli.key
+urgReport/
+*.daidir
+*.log
+
+# VCS 波形文件
+*.vpd
+*.fsdb
+*.vcd
+
+# Verdi 产物
+verdiLog/
+DVEfiles/
+novas.*
+*.rc
+novas.conf
+
+# Iverilog 编译产物
+*.vvp
+
+# 汇编中间文件
+*.elf
+*.bin
+temp.hex
+*.hex
+
+# 编辑器和IDE
+*.swp
+*.swo
+*~
+*.bak
+.idea/
+.vscode/
+*.code-workspace
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 其他仿真工具产物
+*.key
+*.vp
+*.vdb
+vpd2fsdbLog/
+
+# 备份文件
+*.orig
+*.backup

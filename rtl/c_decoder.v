@@ -155,7 +155,7 @@ module c_decoder (
 
                         // 立即数：符号扩展6位值
                         // nzimm[5:0] = c_instr[6:2]
-                        imm = { {6{c_instr[12]}, c_instr[6:2] };
+                        imm = { {6{c_instr[12]}}, c_instr[6:2] };
 
                         // 构建ADDI指令
                         expanded_instr = { imm, rd, 3'b000, rd, OPCODE_OP_IMM };
@@ -168,7 +168,7 @@ module c_decoder (
                     3'b001: begin // C.JAL (RV32 only)
                         // 立即数编码（复杂，11位）：
                         // jump target的各个位分散在指令的不同位置
-                        imm = { {12{c_instr[12]}, c_instr[8], c_instr[10:9],
+                        imm = { {12{c_instr[12]}}, c_instr[8], c_instr[10:9],
                                 c_instr[6], c_instr[7], c_instr[2],
                                 c_instr[11], c_instr[5:3], 1'b0 };
 
@@ -184,7 +184,7 @@ module c_decoder (
                         rd  = c_instr[11:7];   // 目标寄存器
 
                         // 立即数：符号扩展6位
-                        imm = { {6{c_instr[12]}, c_instr[6:2] };
+                        imm = { {6{c_instr[12]}}, c_instr[6:2] };
 
                         // 构建ADDI指令，rs1=x0（等同于LI）
                         expanded_instr = { imm, 5'd0, 3'b000, rd, OPCODE_OP_IMM };
@@ -201,7 +201,7 @@ module c_decoder (
                             // C.ADDI16SP: 栈指针调整
                             // 功能：sp = sp + nzimm
                             // 立即数编码（更大的范围）
-                            imm = { {3{c_instr[12]}, c_instr[4:3],
+                            imm = { {3{c_instr[12]}}, c_instr[4:3],
                                     c_instr[5], c_instr[2], c_instr[6], 4'b0000 };
 
                             expanded_instr = { imm, 5'd2, 3'b000, 5'd2, OPCODE_OP_IMM };
@@ -209,7 +209,7 @@ module c_decoder (
                             // C.LUI: 加载高位立即数
                             // 功能：rd = imm << 12
                             // 立即数编码：高20位
-                            imm = { {14{c_instr[12]}, c_instr[6:2], 12'b0 };
+                            imm = { {14{c_instr[12]}}, c_instr[6:2], 12'b0 };
 
                             // 构建LUI指令
                             expanded_instr = { imm[31:12], rd, OPCODE_LUI };
@@ -239,7 +239,7 @@ module c_decoder (
                         end else if (c_instr[11:10] == 2'b10) begin
                             // C.ANDI: 与立即数
                             // 立即数：符号扩展
-                            imm = { {6{c_instr[12]}, c_instr[6:2] };
+                            imm = { {6{c_instr[12]}}, c_instr[6:2] };
 
                             expanded_instr = { imm, rs1, 3'b111, rs1, OPCODE_OP_IMM };
                         end
@@ -251,7 +251,7 @@ module c_decoder (
                     //--------------------------------------------------------------
                     3'b101: begin // C.J
                         // 立即数编码（与C.JAL相同）
-                        imm = { {12{c_instr[12]}, c_instr[8], c_instr[10:9],
+                        imm = { {12{c_instr[12]}}, c_instr[8], c_instr[10:9],
                                 c_instr[6], c_instr[7], c_instr[2],
                                 c_instr[11], c_instr[5:3], 1'b0 };
 
@@ -268,7 +268,7 @@ module c_decoder (
                         rs1 = {2'b01, c_instr[9:7]};
 
                         // 偏移量编码
-                        imm = { {4{c_instr[12]}, c_instr[6:5], c_instr[2],
+                        imm = { {4{c_instr[12]}}, c_instr[6:5], c_instr[2],
                                 c_instr[11:10], c_instr[4:3], 1'b0 };
 
                         // 构建BEQ指令，rs2=x0（与零比较）
@@ -282,7 +282,7 @@ module c_decoder (
                     3'b111: begin // C.BNEZ
                         rs1 = {2'b01, c_instr[9:7]};
 
-                        imm = { {4{c_instr[12]}, c_instr[6:5], c_instr[2],
+                        imm = { {4{c_instr[12]}}, c_instr[6:5], c_instr[2],
                                 c_instr[11:10], c_instr[4:3], 1'b0 };
 
                         // 构建BNE指令，rs2=x0
