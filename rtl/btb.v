@@ -42,9 +42,9 @@ module btb (
     // 参数配置
     //==========================================================================
 
-    parameter BTB_ENTRIES = 256;      // BTB表大小：256条目
+    parameter BTB_ENTRIES = 256;      // BTB表大小：256条目  支持256条指令 
     parameter BTB_INDEX_BITS = 8;     // 索引位数：log2(256) = 8
-    parameter TAG_BITS = 12;          // 标签位数：用于区分不同分支
+    parameter TAG_BITS = 12;          // 标签位数：用于区分不同分支  新引入 
 
     //==========================================================================
     // BTB存储结构
@@ -83,7 +83,7 @@ module btb (
     //==========================================================================
 
     always @(*) begin
-        // 命中条件：条目有效且标签匹配
+        // 命中条件：条目有效且标签匹配  valid[fetch_index]表示指令会跳转  tag_array[fetch_index] == fetch_tag 表示是存储的那个跳转指令 
         if (valid[fetch_index] && tag_array[fetch_index] == fetch_tag) begin
             btb_hit = 1'b1;                           // BTB命中
             predicted_target = target_array[fetch_index]; // 返回缓存的目标地址

@@ -72,6 +72,5 @@ module forwarding_unit (
             forwardB = 2'b10;  // 从EX/MEM转发
         else if (WB_regwrite && (WB_rd != 0) && (WB_rd == EX_rs2))
             forwardB = 2'b01;  // 从MEM/WB转发
-    end
-
+    end    // 存在先后所以用if-else语句 
 endmodule

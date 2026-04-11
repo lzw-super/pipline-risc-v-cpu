@@ -92,8 +92,8 @@ module if_stage (
     //==========================================================================
 
     // 重定向条件：任何需要改变PC的非顺序执行情况
-    wire redirect = branch_taken || jump || jump_r;
-
+    wire redirect = branch_taken || jump || jump_r; // 为1则重定向
+// 跳转逻辑 
     always @* begin
         if (jump_r)
             // JALR：使用计算好的目标地址（来自EX阶段）

@@ -43,7 +43,7 @@ module branch_predictor (
     // 参数配置
     //==========================================================================
 
-    // BHT表大小：256条目
+    // BHT表大小：256条目 （每个指令都赋予一个索引，最多可包含256条指令）
     // 每个条目存储一个2位计数器
     parameter BHT_ENTRIES = 256;
     parameter BHT_INDEX_BITS = 8;     // 索引位数：log2(256) = 8
@@ -64,8 +64,8 @@ module branch_predictor (
     wire [BHT_INDEX_BITS-1:0] fetch_index;   // 取指时的BHT索引
     wire [BHT_INDEX_BITS-1:0] update_index;  // 更新时的BHT索引
 
-    assign fetch_index  = fetch_pc[BHT_INDEX_BITS+1:2];   // 取指PC对应的索引
-    assign update_index = branch_pc[BHT_INDEX_BITS+1:2];  // 分支PC对应的索引
+    assign fetch_index  = fetch_pc[BHT_INDEX_BITS+1:2];   // 取指PC对应的索引  对应指令的索引   当前需要预测的指令索引
+    assign update_index = branch_pc[BHT_INDEX_BITS+1:2];  // 执行阶段的PC对应的索引                  当前需要更新的指令索引
 
     //==========================================================================
     // 预测逻辑（组合逻辑）
@@ -73,7 +73,7 @@ module branch_predictor (
     //==========================================================================
 
     always @(*) begin
-        // 计数器最高位决定预测
+        // 计数器最高位决定预测  最高位决定是否预测跳转 
         // 1x（10或11）→ 预测跳转
         // 0x（00或01）→ 预测不跳转
         predict_taken = bht[fetch_index][1];  // MSB = prediction

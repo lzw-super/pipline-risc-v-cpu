@@ -32,11 +32,11 @@ module core (
     //==========================================================================
 
     //--- 取指阶段(IF)输出信号 ---
-    wire [31:0] din;       // 从指令内存读取的指令数据
-    wire [31:0] ram_out;   // 指令内存输出（可能包含压缩指令）
+    wire [31:0] din;       // 从指令内存读取的指令数据    数据输入（用于初始化指令内存）
+    wire [31:0] ram_out;   // 指令内存输出（可能包含压缩指令）    取出的指令（32位标准或16位压缩指令高位补零）
 
     //--- 分支和跳转相关信号 ---
-    wire branch;           // ID阶段识别的分支指令标志
+    wire branch;           // ID阶段识别的分支指令标志    表示指令是否为分支指令 
 
     //--- 指令译码字段 ---
     wire [6:0] opcode;     // 操作码，决定指令类型（R/I/S/B/U/J型）
@@ -48,7 +48,7 @@ module core (
     wire [31:0] imm;       // 立即数，根据指令类型进行符号扩展
 
     //--- 控制信号（来自ID阶段的控制单元）---
-    wire regwrite;         // 寄存器写使能，WB阶段写寄存器文件时有效
+    wire regwrite;         // 寄存器写使能，WB阶段写寄存器文件时有效    
     wire alusrc;           // ALU第二操作数来源选择：0=rs2值，1=立即数
     wire memread;          // 内存读使能，加载指令(LW)时有效
     wire memwrite;         // 内存写使能，存储指令(SW)时有效
@@ -65,7 +65,7 @@ module core (
     //--- ALU输出 ---
     wire [31:0] alu_result;// ALU运算结果
     wire [31:0] mem_data;  // 从数据内存读取的数据（加载指令）
-    wire zero;             // ALU零标志位，用于分支条件判断
+    wire zero;             // ALU零标志位，用于分支条件判断   变松还alu的计算结果是否为0
 
     //--- 调试信号 ---
     wire [31:0] x3_debug;  // 寄存器x3的值（调试用）
@@ -76,8 +76,9 @@ module core (
     wire [31:0] x2_debug;  // 寄存器x2的值（调试用，栈指针）
 
     //--- 分支相关信号 ---
-    wire [2:0] branch_type;// 分支类型（来自funct3），决定比较方式
-    wire [31:0] pc_next;   // 顺序执行的下一个PC值
+    wire [2:0] branch_type;// 分支类型（来自funct3），决定比较方式 
+    // 对于时序的值最好是分为当前值curr 以及下一个值next 
+    wire [31:0] pc_next;   // 顺序执行的下一个PC值 
     wire [31:0] pc_curr;   // 当前PC值
 
     //--- 流水线控制信号 ---
@@ -106,7 +107,7 @@ module core (
 
 
     //==========================================================================
-    // IF/ID 流水线寄存器
+    // IF/ID 流水线寄存器    指令和pc值    
     // 功能: 将取指阶段(IF)的结果传递到译码阶段(ID)
     //==========================================================================
 
@@ -247,7 +248,7 @@ module core (
         is_lui_EX   ? 32'd0 :
         (forwardA == 2'b10) ? alu_result_MEM :      // 转发来自EX/MEM
         (forwardA == 2'b01) ? write_data_core :     // 转发来自MEM/WB
-                              rs1_val_EX;           // 正常情况
+                              rs1_val_EX;           // 正常情况       类似双选 （pc或者是数据转发的rs1的值）
 
     // ALU第二个操作数B的预处理（用于分支比较）
     // 分支指令需要比较两个寄存器的原始值，不考虑立即数
@@ -256,10 +257,10 @@ module core (
         (forwardB == 2'b01) ? write_data_core :
                               rs2_val_EX;
 
-    // ALU第二个操作数B的最终选择：
+    // ALU第二个操作数B的最终选择：   也是双选  立即数或者是rs2的值  
     // 1. AUIPC/LUI：使用立即数
     // 2. alusrc=1：使用立即数（I型、S型、U型指令）
-    // 3. 否则使用转发后的寄存器值
+    // 3. 否则使用转发后的寄存器值 
     wire [31:0] alu_B =
         (is_auipc_EX || is_lui_EX) ? imm_EX :
         alusrc_EX ? imm_EX : alu_B_pre;
@@ -638,12 +639,12 @@ module core (
         .clk(clk),
         .reset(rst),
         .fetch_pc(pc_curr),       // 取指时的PC（用于查找）
-        .btb_hit(btb_hit),        // 是否命中缓存
-        .predicted_target(predicted_target), // 预测的目标地址
-        .update_enable(branch_EX),// 更新使能（分支指令执行时）
-        .branch_pc(pc_ID_EX),     // 分支指令的PC（用于更新）
+        .btb_hit(btb_hit),        // 输出 是否命中缓存 
+        .predicted_target(predicted_target), // 输出 预测的目标地址
+        .update_enable(branch_EX),// 更新使能（是否为分支指令（id阶段得到））
+        .branch_pc(pc_ID_EX),     // 执行阶段的PC（上一指令的pc）
         .actual_target(jump_target_EX), // 实际目标地址（用于更新）
-        .branch_taken(branch_taken_EX)   // 分支是否跳转
+        .branch_taken(branch_taken_EX)   // 实际是否跳转 （计算分支指令是否发生跳转）
     );
 
     //--- 分支历史表(BHT) ---
@@ -653,9 +654,9 @@ module core (
         .reset(rst),
         .fetch_pc(pc_curr),       // 取指时的PC（用于查找）
         .predict_taken(predict_taken), // 预测是否跳转
-        .update_enable(branch_EX),// 更新使能
-        .branch_pc(pc_ID_EX),     // 分支指令的PC
-        .branch_taken(branch_taken_EX) // 实际是否跳转
+        .update_enable(branch_EX),// 更新使能（是否为分支指令（id阶段得到））
+        .branch_pc(pc_ID_EX),     // 执行阶段的PC（上一指令的pc）
+        .branch_taken(branch_taken_EX) // 实际是否跳转 （计算分支指令是否发生跳转）
     );
 
 
@@ -699,8 +700,8 @@ module core (
 
         // JALR跳转的特殊提示
         if (jump_r)
-         $display("JALR redirect to %h (rs1=%h imm=%h)",
-             jalr_target_EX, alu_A, imm_EX);
+        $display("JALR redirect to %h (rs1=%h imm=%h)",
+            jalr_target_EX, alu_A, imm_EX);
       end
     end
 
